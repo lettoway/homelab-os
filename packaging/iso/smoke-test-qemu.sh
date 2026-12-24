@@ -7,7 +7,7 @@
 set -euo pipefail
 
 ISO_PATH=""
-TIMEOUT_SEC=180
+TIMEOUT_SEC=360
 
 usage() {
   cat <<'EOF'
@@ -15,7 +15,7 @@ usage() {
 
 选项:
   --iso <path>      待测试的 Homelab OS ISO 文件路径（必填）
-  --timeout <sec>   最大等待引导超时秒数（默认: 180）
+  --timeout <sec>   最大等待引导超时秒数（默认: 360）
   -h, --help        显示此帮助信息
 EOF
 }

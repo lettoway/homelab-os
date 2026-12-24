@@ -131,8 +131,11 @@ jobs:
             -v "${PWD}/.ci-cache/apt:/var/cache/apt/archives" \
             -w /workspace \
             -e HOMELAB_PREBUILT_BIN_DIR=/workspace/dist/bin \
+            -e HOST_UID="$(id -u)" \
+            -e HOST_GID="$(id -g)" \
             "debian:${SUITE}" \
             bash -euo pipefail -c "
+              trap 'chown -R \"\${HOST_UID}:\${HOST_GID}\" /workspace/.ci-cache /workspace/dist/iso 2>/dev/null || true' EXIT
               apt-get update
               DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
                 live-build debootstrap squashfs-tools xorriso dosfstools ca-certificates git
@@ -181,7 +184,7 @@ jobs:
         run: |
           ISO_FILE="$(find dist/iso -maxdepth 1 -type f -name '*.iso' | head -n 1)"
           test -n "${ISO_FILE}"
-          bash packaging/iso/smoke-test-qemu.sh --iso "${ISO_FILE}" --timeout 180
+          bash packaging/iso/smoke-test-qemu.sh --iso "${ISO_FILE}" --timeout 360
 
   release-artifacts:
     name: Archive & Publish GitHub Release

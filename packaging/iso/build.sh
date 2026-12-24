@@ -222,6 +222,11 @@ cp -f "${BUILT_ISO}" "${OUTPUT_DIR}/${ISO_NAME}"
   sha256sum "${ISO_NAME}" > SHA256SUMS
 )
 
+if command -v xorriso >/dev/null 2>&1; then
+  echo "=== ISO /live/ 文件清单 ==="
+  xorriso -indev "${OUTPUT_DIR}/${ISO_NAME}" -ls /live 2>/dev/null || true
+fi
+
 BUILD_TIME="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 PKG_LIST_SNAPSHOT="${WORK_DIR}/binary/live/filesystem.packages"
 {

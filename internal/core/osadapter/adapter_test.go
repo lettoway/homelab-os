@@ -126,4 +126,14 @@ func TestDryRunAdapter(t *testing.T) {
 	if len(d.AuditEntries()) < 2 {
 		t.Fatalf("预期至少记录 2 条审计条目，实际 %d", len(d.AuditEntries()))
 	}
+
+	// 验证只读白名单仅放行 lsblk，严禁放行写/格式化/分区命令
+	if !isReadOnlyProbeCommand("lsblk", []string{"-J", "-o", "NAME,PATH"}) {
+		t.Fatalf("lsblk 应属于只读探测白名单")
+	}
+	for _, cmd := range []string{"mkfs.ext4", "parted", "zpool", "nft", "systemctl"} {
+		if isReadOnlyProbeCommand(cmd, []string{"--version"}) {
+			t.Fatalf("命令 %s 不得加入只读探测白名单", cmd)
+		}
+	}
 }

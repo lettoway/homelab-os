@@ -55,7 +55,19 @@ func TestOSDiskAndPartitionProtectionAndMountGuards(t *testing.T) {
 		}
 	}
 
-	// 5. 未传 confirm=true 必须返回 ErrConfirmationRequired
+	// 5. Fail-closed 兜底：当 Inventory 为 nil 或磁盘列表为空时，拒绝所有物理块设备操作（严禁静默放行 /dev/sda1）
+	if _, err := ValidateDiskSelection([]string{"/dev/sda1"}, nil); !errors.Is(err, ErrInvalidPoolSpec) {
+		t.Fatalf("nil Inventory 应 fail-closed 返回 ErrInvalidPoolSpec，实际: %v", err)
+	}
+	if _, err := ValidateDiskSelection([]string{"/dev/sdb"}, &hardware.Inventory{Disks: []hardware.DiskInfo{}}); !errors.Is(err, ErrInvalidPoolSpec) {
+		t.Fatalf("空磁盘清单应 fail-closed 返回 ErrInvalidPoolSpec，实际: %v", err)
+	}
+	// 正常数据盘在有效 Inventory 中放行
+	if got, err := ValidateDiskSelection([]string{"/dev/sdb", "/dev/sdc"}, inv); err != nil || len(got) != 2 {
+		t.Fatalf("合法数据盘应放行: got=%v err=%v", got, err)
+	}
+
+	// 6. 未传 confirm=true 必须返回 ErrConfirmationRequired
 	if _, err := zfs.Create(context.Background(), PoolRequest{Name: "tank", Type: "zfs", Disks: []string{"/dev/sdb"}, Confirm: false}, inv); !errors.Is(err, ErrConfirmationRequired) {
 		t.Fatalf("缺少 confirm=true 应返回 ErrConfirmationRequired，实际: %v", err)
 	}

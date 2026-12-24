@@ -1,7 +1,7 @@
 [Unit]
 Description=Homelab OS Control Plane Daemon (homelabd)
-After=network-online.target systemd-networkd.service
-Wants=network-online.target systemd-networkd.service
+After=systemd-networkd.service
+Wants=systemd-networkd.service
 
 [Service]
 Type=simple

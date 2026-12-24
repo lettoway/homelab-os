@@ -99,16 +99,19 @@ func ValidateDiskSelection(disks []string, inv *hardware.Inventory) ([]string, e
 		}
 		seen[dev] = struct{}{}
 
+		// Fail-closed 兜底：若未能探测到任何宿主机磁盘，严禁静默放行物理块设备
+		if len(knownDisks) == 0 {
+			return nil, fmt.Errorf("%w: 未探测到任何宿主机磁盘，出于系统盘保护红线拒绝所有物理块设备操作", ErrInvalidPoolSpec)
+		}
+
 		baseDisk := NormalizeBaseDisk(dev)
-		if len(knownDisks) > 0 {
-			info, okExact := knownDisks[dev]
-			infoBase, okBase := knownDisks[baseDisk]
-			if !okExact && !okBase {
-				return nil, fmt.Errorf("%w: 未在硬件探测清单中找到设备 %s（基础盘 %s）", ErrInvalidPoolSpec, dev, baseDisk)
-			}
-			if (okExact && info.IsOSDisk) || (okBase && infoBase.IsOSDisk) {
-				return nil, fmt.Errorf("%w: %s (基础盘 %s)", ErrOSDiskProtected, dev, baseDisk)
-			}
+		info, okExact := knownDisks[dev]
+		infoBase, okBase := knownDisks[baseDisk]
+		if !okExact && !okBase {
+			return nil, fmt.Errorf("%w: 未在硬件探测清单中找到设备 %s（基础盘 %s）", ErrInvalidPoolSpec, dev, baseDisk)
+		}
+		if (okExact && info.IsOSDisk) || (okBase && infoBase.IsOSDisk) {
+			return nil, fmt.Errorf("%w: %s (基础盘 %s)", ErrOSDiskProtected, dev, baseDisk)
 		}
 		cleaned = append(cleaned, dev)
 	}

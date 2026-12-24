@@ -1,10 +1,12 @@
 package osadapter
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"log/slog"
 	"os"
+	"os/exec"
 	"strings"
 	"sync"
 	"time"
@@ -63,12 +65,35 @@ func (d *DryRunAdapter) AuditEntries() []AuditEntry {
 	return out
 }
 
-// RunCommand 拦截命令执行并输出拟执行摘要。
+// isReadOnlyProbeCommand 判断是否为严格白名单内的只读硬件探测命令。
+// 仅放行只读 lsblk 探测，所有写操作、格式化、分区、网络与服务变更命令一律拦截。
+func isReadOnlyProbeCommand(name string, args []string) bool {
+	if name != "lsblk" {
+		return false
+	}
+	for _, a := range args {
+		if strings.ContainsAny(a, ";|&`$><\r\n") {
+			return false
+		}
+	}
+	return true
+}
+
+// RunCommand 拦截写操作与变更命令并输出拟执行摘要；对严格白名单内的只读探测命令（如 lsblk）允许真实执行。
 func (d *DryRunAdapter) RunCommand(ctx context.Context, name string, args ...string) (string, string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", "", err
 	}
 	cmdLine := strings.TrimSpace(name + " " + strings.Join(args, " "))
+	if isReadOnlyProbeCommand(name, args) {
+		d.record("run_readonly_command", name, fmt.Sprintf("[DRY-RUN] 只读放行探测命令: %s", cmdLine))
+		cmd := exec.CommandContext(ctx, name, args...)
+		var stdout, stderr bytes.Buffer
+		cmd.Stdout = &stdout
+		cmd.Stderr = &stderr
+		err := cmd.Run()
+		return stdout.String(), stderr.String(), err
+	}
 	summary := fmt.Sprintf("[DRY-RUN] 拟执行命令: %s", cmdLine)
 	d.record("run_command", name, summary)
 	return summary, "", nil

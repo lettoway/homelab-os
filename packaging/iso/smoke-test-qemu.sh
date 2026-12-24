@@ -98,8 +98,9 @@ qemu-system-x86_64 \
 QEMU_PID=$!
 
 DEADLINE=$(( $(date +%s) + TIMEOUT_SEC ))
-KERNEL_SEEN="false"
-INIT_SEEN="false"
+# 注意：GRUB 默认项带 quiet 参数，串口可能不输出 "Linux version"；
+# 仅匹配进入用户态登录界面或控制面服务的标识（不包含 "Homelab OS" 以避免被 GRUB 菜单文本提前误判）。
+SUCCESS_PATTERN='(Debian GNU/Linux|debian login:|homelab[^[:space:]]* login:|homelabd|rescue-tui)'
 
 while [[ $(date +%s) -lt ${DEADLINE} ]]; do
   if ! kill -0 "${QEMU_PID}" 2>/dev/null; then
@@ -111,22 +112,15 @@ while [[ $(date +%s) -lt ${DEADLINE} ]]; do
     exit 1
   fi
 
-  if [[ -f "${SERIAL_LOG}" ]]; then
-    if grep -qE "Linux version [0-9]+\." "${SERIAL_LOG}" 2>/dev/null; then
-      KERNEL_SEEN="true"
-    fi
-    if grep -qE "(systemd\[1\]|Homelab OS|homelabd|rescue-tui|login:)" "${SERIAL_LOG}" 2>/dev/null; then
-      INIT_SEEN="true"
-    fi
-    if [[ "${KERNEL_SEEN}" == "true" && "${INIT_SEEN}" == "true" ]]; then
-      echo "[通过] 串口日志已检测到 Linux 内核与系统初始化启动标识。"
-      exit 0
-    fi
+  if [[ -f "${SERIAL_LOG}" ]] && grep -aqE "${SUCCESS_PATTERN}" "${SERIAL_LOG}" 2>/dev/null; then
+    echo "[通过] 串口日志已检测到系统成功引导标识："
+    grep -aE "${SUCCESS_PATTERN}" "${SERIAL_LOG}" | tail -n 5 || true
+    exit 0
   fi
   sleep 2
 done
 
-echo "[失败] 等待 ${TIMEOUT_SEC}s 超时，未检测到完整引导标识（kernel=${KERNEL_SEEN}, init=${INIT_SEEN}）。" >&2
+echo "[失败] 等待 ${TIMEOUT_SEC}s 超时，未在串口日志中检测到预期引导标识。" >&2
 if [[ -f "${SERIAL_LOG}" ]]; then
   echo "--- 串口日志末尾 ---" >&2
   tail -n 60 "${SERIAL_LOG}" >&2 || true

@@ -1,0 +1,19 @@
+schema_version: "v1"
+revision: 1
+updated_at: "2026-01-01T00:00:00Z"
+mode: single_nic_side
+
+network:
+  ports: []
+
+hardware:
+  passthrough_devices: []
+
+storage:
+  pools: []
+
+compute:
+  openwrt:
+    enabled: false
+    image: ""
+  compose_projects: []

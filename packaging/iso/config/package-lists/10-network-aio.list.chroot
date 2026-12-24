@@ -1,0 +1,7 @@
+# AIO 网络栈（锁定 Debian 原生 systemd-networkd，严禁安装 netplan.io）
+iproute2
+ethtool
+bridge-utils
+nftables
+avahi-daemon
+tcpdump

@@ -1,0 +1,195 @@
+package api
+
+import (
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/lettoway/homelab-os/internal/core/osadapter"
+	"github.com/lettoway/homelab-os/internal/core/state"
+)
+
+func TestBearerAuthMiddleware(t *testing.T) {
+	stateDir := t.TempDir()
+	store := state.NewStore(stateDir)
+	if err := store.SaveState(sampleState()); err != nil {
+		t.Fatalf("初始化状态失败: %v", err)
+	}
+
+	mock := osadapter.NewMockAdapter()
+	mock.InjectCommandResult("lsblk", osadapter.CommandResult{Stdout: `{"blockdevices":[]}`})
+
+	mgr, err := state.NewTxManager(state.TxManagerConfig{
+		StateDir:       stateDir,
+		Adapter:        mock,
+		ConfirmTimeout: 5 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("创建 TxManager 失败: %v", err)
+	}
+
+	srv := NewServerWithOptions(ServerOptions{
+		TxManager: mgr,
+		Adapter:   mock,
+		DryRun:    true,
+		AuthToken: "super-secret-token",
+	})
+	handler := srv.Handler()
+
+	// 1. GET /healthz 与 GET / 免鉴权
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/healthz", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("/healthz 应免鉴权返回 200，实际 %d", rec.Code)
+	}
+
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "Homelab OS") {
+		t.Fatalf("GET / 应免鉴权返回内嵌 HTML 页面，实际 status=%d", rec.Code)
+	}
+
+	// 2. 无 Token 访问 /api/v1/* 返回 401
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/hardware/inventory", nil))
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("无 Token 应返回 401，实际 %d", rec.Code)
+	}
+
+	// 3. 错误 Token 返回 401
+	reqBad := httptest.NewRequest(http.MethodGet, "/api/v1/hardware/inventory", nil)
+	reqBad.Header.Set("Authorization", "Bearer wrong-token")
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, reqBad)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("错误 Token 应返回 401，实际 %d", rec.Code)
+	}
+
+	// 4. 正确 Token 返回 200
+	reqOK := httptest.NewRequest(http.MethodGet, "/api/v1/hardware/inventory", nil)
+	reqOK.Header.Set("Authorization", "Bearer super-secret-token")
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, reqOK)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("正确 Token 应返回 200，实际 %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// 5. Compose 日志越界 tail 返回 400
+	reqBadTail := httptest.NewRequest(http.MethodGet, "/api/v1/compute/compose/demo/logs?tail=9999", nil)
+	reqBadTail.Header.Set("Authorization", "Bearer super-secret-token")
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, reqBadTail)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("tail 越界应返回 400，实际 %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// 6. Phase 2 路由：/api/v1/network/preview、/api/v1/network/blink (400)、/api/v1/compute/orchestrator/status
+	reqPrev := httptest.NewRequest(http.MethodGet, "/api/v1/network/preview", nil)
+	reqPrev.Header.Set("Authorization", "Bearer super-secret-token")
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, reqPrev)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "50-homelab-br-lan.netdev") {
+		t.Fatalf("/api/v1/network/preview 返回异常: status=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	reqBadBlink := httptest.NewRequest(http.MethodPost, "/api/v1/network/blink", strings.NewReader(`{"iface":"enp2s0","duration_sec":31}`))
+	reqBadBlink.Header.Set("Authorization", "Bearer super-secret-token")
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, reqBadBlink)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("blink 超出 30s 应返回 400，实际 %d: %s", rec.Code, rec.Body.String())
+	}
+
+	reqOrch := httptest.NewRequest(http.MethodGet, "/api/v1/compute/orchestrator/status", nil)
+	reqOrch.Header.Set("Authorization", "Bearer super-secret-token")
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, reqOrch)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"phase":"IDLE"`) {
+		t.Fatalf("/api/v1/compute/orchestrator/status 返回异常: status=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// 7. Phase 4 存储路由鉴权（无 Token 401，带 Token 200）
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/storage/pools", nil))
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("无 Token 访问 /api/v1/storage/pools 应返回 401，实际 %d", rec.Code)
+	}
+
+	reqPools := httptest.NewRequest(http.MethodGet, "/api/v1/storage/pools", nil)
+	reqPools.Header.Set("Authorization", "Bearer super-secret-token")
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, reqPools)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("带 Token 访问 /api/v1/storage/pools 应返回 200，实际 %d: %s", rec.Code, rec.Body.String())
+	}
+
+	reqSharesPrev := httptest.NewRequest(http.MethodGet, "/api/v1/storage/shares/preview", nil)
+	reqSharesPrev.Header.Set("Authorization", "Bearer super-secret-token")
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, reqSharesPrev)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("带 Token 访问 /api/v1/storage/shares/preview 应返回 200，实际 %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestStorageWriteEndpointsBlockedInSafeMode(t *testing.T) {
+	stateDir := t.TempDir()
+	store := state.NewStore(stateDir)
+	if err := store.SaveState(sampleState()); err != nil {
+		t.Fatalf("初始化状态失败: %v", err)
+	}
+
+	mgr, err := state.NewTxManager(state.TxManagerConfig{
+		StateDir:       stateDir,
+		Adapter:        osadapter.NewMockAdapter(),
+		ConfirmTimeout: 5 * time.Second,
+		SafeMode:       true,
+	})
+	if err != nil {
+		t.Fatalf("创建 TxManager 失败: %v", err)
+	}
+
+	srv := NewServerWithOptions(ServerOptions{
+		TxManager: mgr,
+		Adapter:   osadapter.NewMockAdapter(),
+		DryRun:    true,
+	})
+	handler := srv.Handler()
+
+	cases := []struct {
+		path string
+		body string
+	}{
+		{"/api/v1/storage/pools/create", `{"name":"tank","type":"zfs","disks":["/dev/sdb"],"confirm":true}`},
+		{"/api/v1/storage/pools/tank/destroy", `{"type":"zfs","confirm":true}`},
+		{"/api/v1/storage/shares/apply", `{"shares":[]}`},
+	}
+	for _, tc := range cases {
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, tc.path, strings.NewReader(tc.body)))
+		if rec.Code != http.StatusServiceUnavailable {
+			t.Fatalf("safe-mode 下 %s 应返回 503，实际 %d: %s", tc.path, rec.Code, rec.Body.String())
+		}
+	}
+}
+
+func TestValidateListenSecurity(t *testing.T) {
+	// 回环地址允许无 Token
+	for _, addr := range []string{"127.0.0.1:8080", "localhost:18080", "[::1]:8080"} {
+		if err := ValidateListenSecurity(addr, ""); err != nil {
+			t.Fatalf("回环地址 %q 不应被拦截: %v", addr, err)
+		}
+	}
+
+	// 非回环地址无 Token 必须拒绝
+	for _, addr := range []string{"0.0.0.0:8080", ":8080", "[::]:8080", "192.168.1.10:8080"} {
+		if err := ValidateListenSecurity(addr, ""); err == nil {
+			t.Fatalf("非回环地址 %q 且无 Token 必须被拦截", addr)
+		}
+		if err := ValidateListenSecurity(addr, "valid-token"); err != nil {
+			t.Fatalf("非回环地址 %q 配置 Token 后应允许启动: %v", addr, err)
+		}
+	}
+}

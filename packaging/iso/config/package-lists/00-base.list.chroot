@@ -1,0 +1,15 @@
+# 基础底座与硬件固件（无桌面、无浏览器、无打印/音频）
+linux-image-amd64
+firmware-linux
+firmware-realtek
+systemd-sysv
+openssh-server
+chrony
+curl
+jq
+ca-certificates
+parted
+gdisk
+efibootmgr
+grub-efi-amd64
+sudo

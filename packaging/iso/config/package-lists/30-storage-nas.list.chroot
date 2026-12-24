@@ -1,0 +1,11 @@
+# NAS 存储与文件共享基础包
+mergerfs
+snapraid
+btrfs-progs
+smartmontools
+samba
+nfs-kernel-server
+hdparm
+# 可选 ZFS（需自行匹配内核头文件与 DKMS，注意内核升级兼容性）：
+# linux-headers-amd64
+# zfsutils-linux

@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+# 启用 Homelab OS 核心服务，并安全禁用与 systemd-networkd 冲突的传统网络管理器
+set -euo pipefail
+
+enable_if_present() {
+  local unit="$1"
+  if systemctl list-unit-files "${unit}" >/dev/null 2>&1 || [[ -f "/etc/systemd/system/${unit}" ]] || [[ -f "/lib/systemd/system/${unit}" ]] || [[ -f "/usr/lib/systemd/system/${unit}" ]]; then
+    systemctl enable "${unit}" || true
+  fi
+}
+
+disable_if_present() {
+  local unit="$1"
+  if systemctl list-unit-files "${unit}" >/dev/null 2>&1 || [[ -f "/lib/systemd/system/${unit}" ]] || [[ -f "/usr/lib/systemd/system/${unit}" ]]; then
+    systemctl disable "${unit}" || true
+  fi
+}
+
+# 禁用冲突网络服务（若镜像中存在）
+disable_if_present NetworkManager.service
+disable_if_present networking.service
+
+# 启用核心系统服务
+enable_if_present systemd-networkd.service
+enable_if_present systemd-networkd-wait-online.service
+enable_if_present homelabd.service
+enable_if_present libvirtd.service
+enable_if_present docker.service
+enable_if_present avahi-daemon.service
+enable_if_present ssh.service

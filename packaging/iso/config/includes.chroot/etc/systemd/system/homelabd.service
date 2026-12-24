@@ -1,0 +1,17 @@
+[Unit]
+Description=Homelab OS Control Plane Daemon (homelabd)
+After=network-online.target systemd-networkd.service
+Wants=network-online.target systemd-networkd.service
+
+[Service]
+Type=simple
+RuntimeDirectory=homelab-os
+RuntimeDirectoryMode=0750
+StateDirectory=homelab-os
+StateDirectoryMode=0750
+ExecStart=/usr/local/bin/homelabd --listen 127.0.0.1:8080 --unix-socket /run/homelab-os/homelabd.sock --seed-config /etc/homelab-os/state.default.yaml --state-dir /var/lib/homelab-os
+Restart=on-failure
+RestartSec=3s
+
+[Install]
+WantedBy=multi-user.target

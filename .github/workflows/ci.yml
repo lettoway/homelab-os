@@ -1,0 +1,94 @@
+name: Linux CI & Race Detection
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+jobs:
+  test-and-smoke:
+    name: Vet, Build, Race Test & Dry-Run Smoke (ubuntu-latest)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 安装 Go 环境
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: 静态检查 (go vet)
+        run: go vet ./...
+
+      - name: 编译全部包 (go build)
+        run: go build ./...
+
+      - name: Linux amd64 交叉编译校验
+        env:
+          GOOS: linux
+          GOARCH: amd64
+        run: go build ./...
+
+      - name: 竞态单元测试 (go test -race)
+        run: go test -v -race -count=1 ./...
+
+      - name: Dry-Run 与 rescue-tui 冒烟测试（鉴权 + 控制台 + Phase 2 路由 + 离线救援 + 优雅退出）
+        run: |
+          set -euo pipefail
+          TMP_DIR="$(mktemp -d)"
+          mkdir -p "$TMP_DIR/state" "$TMP_DIR/net"
+          trap 'kill "${PID:-0}" 2>/dev/null || true; rm -rf "$TMP_DIR"' EXIT
+
+          # 同时编译 homelabd 与 rescue-tui
+          go build -o "$TMP_DIR/homelabd" ./cmd/homelabd
+          go build -o "$TMP_DIR/rescue-tui" ./cmd/rescue-tui
+
+          # 0. rescue-tui 无特权离线冒烟测试（homelabd 未启动时进入离线救援模式且退出码为 0）
+          "$TMP_DIR/rescue-tui" \
+            --state-dir "$TMP_DIR/state" \
+            --network-dir "$TMP_DIR/net" \
+            --unix-socket "$TMP_DIR/nonexistent.sock" \
+            --action status | grep -q '离线救援模式'
+
+          "$TMP_DIR/homelabd" \
+            --dry-run \
+            --listen 127.0.0.1:18080 \
+            --auth-token ci-secret \
+            --state-dir "$TMP_DIR/state" \
+            --seed-config configs/state.example.yaml &
+          PID=$!
+
+          for _ in $(seq 1 20); do
+            if curl -sf http://127.0.0.1:18080/healthz >/dev/null; then
+              break
+            fi
+            sleep 0.2
+          done
+
+          # 1. /healthz 免鉴权返回 200
+          curl -sf http://127.0.0.1:18080/healthz | grep -q '"status":"ok"'
+
+          # 2. / 免鉴权返回内嵌 HTML 控制台
+          curl -sf http://127.0.0.1:18080/ | grep -q 'Homelab OS'
+
+          # 3. /api/v1/hardware/inventory 无 Token 返回 401
+          HTTP_CODE="$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18080/api/v1/hardware/inventory)"
+          test "$HTTP_CODE" -eq 401
+
+          # 4. /api/v1/hardware/inventory 带正确 Token 返回 200
+          curl -sf -H "Authorization: Bearer ci-secret" http://127.0.0.1:18080/api/v1/hardware/inventory | grep -q '"nics"'
+
+          # 5. Phase 2 路由：/api/v1/network/preview 与 /api/v1/compute/orchestrator/status
+          curl -sf -H "Authorization: Bearer ci-secret" http://127.0.0.1:18080/api/v1/network/preview | grep -q '50-homelab-br-lan.netdev'
+          curl -sf -H "Authorization: Bearer ci-secret" http://127.0.0.1:18080/api/v1/compute/orchestrator/status | grep -q '"phase":"IDLE"'
+
+          # 6. 发送 SIGTERM 优雅退出
+          kill -TERM "$PID"
+          wait "$PID"

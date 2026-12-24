@@ -1,0 +1,44 @@
+# Go 构建与测试产物
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+*.test
+*.out
+coverage.out
+dist/
+bin/
+tmp/
+
+# live-build ISO 构建产物与缓存
+*.iso
+SHA256SUMS
+build-manifest.txt
+.ci-cache/
+binary/
+cache/
+chroot/
+local/
+
+# Homelab OS 运行时状态与通道文件
+*.sock
+active_tx.json
+snapshots/
+tmp-state/
+
+# 密钥、证书与本地环境变量
+.env
+.env.*
+*.pem
+*.key
+*.crt
+*.p12
+
+# 编辑器与系统临时文件
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp
+*.swo

@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+# 初始化运行时状态目录与 systemd-networkd 托管前缀目录权限
+set -euo pipefail
+
+install -d -m 0750 /var/lib/homelab-os
+install -d -m 0750 /var/lib/homelab-os/snapshots
+install -d -m 0750 /var/lib/homelab-os/compose
+install -d -m 0750 /var/lib/homelab-os/vms/openwrt
+
+install -d -m 0755 /etc/homelab-os
+install -d -m 0755 /etc/systemd/network
+
+# 确保二进制权限正确（由 build.sh 注入至 /usr/local/bin）
+for bin in /usr/local/bin/homelabd /usr/local/bin/rescue-tui; do
+  if [[ -f "${bin}" ]]; then
+    chmod 0755 "${bin}"
+  fi
+done

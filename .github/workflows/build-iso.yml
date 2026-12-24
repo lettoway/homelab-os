@@ -1,0 +1,213 @@
+name: Build & Smoke Test Homelab OS ISO
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "ISO 版本号（例如 v0.1.0）"
+        required: false
+        default: "v0.1.0-dev"
+        type: string
+      suite:
+        description: "Debian 发行版代号"
+        required: false
+        default: "trixie"
+        type: choice
+        options:
+          - trixie
+          - bookworm
+      mirror:
+        description: "Debian APT 镜像源地址"
+        required: false
+        default: "https://deb.debian.org/debian"
+        type: string
+      backports:
+        description: "是否启用 backports（仅 bookworm 生效）"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+jobs:
+  build-binaries:
+    name: Build Linux Static Binaries (homelabd & rescue-tui)
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      suite: ${{ steps.meta.outputs.suite }}
+      mirror: ${{ steps.meta.outputs.mirror }}
+      backports: ${{ steps.meta.outputs.backports }}
+
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 解析构建元数据
+        id: meta
+        run: |
+          if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
+            VERSION="${GITHUB_REF_NAME}"
+          else
+            VERSION="${{ inputs.version || 'v0.1.0-dev' }}"
+          fi
+          echo "version=${VERSION}" >> "${GITHUB_OUTPUT}"
+          echo "suite=${{ inputs.suite || 'trixie' }}" >> "${GITHUB_OUTPUT}"
+          echo "mirror=${{ inputs.mirror || 'https://deb.debian.org/debian' }}" >> "${GITHUB_OUTPUT}"
+          echo "backports=${{ inputs.backports || 'false' }}" >> "${GITHUB_OUTPUT}"
+
+      - name: 安装 Go 环境
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: 交叉编译静态双二进制 (amd64)
+        run: |
+          mkdir -p dist/bin
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o dist/bin/homelabd ./cmd/homelabd
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o dist/bin/rescue-tui ./cmd/rescue-tui
+          chmod 0755 dist/bin/homelabd dist/bin/rescue-tui
+
+      - name: 上传静态二进制 Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: homelab-binaries-amd64
+          path: dist/bin/
+          retention-days: 7
+
+  build-iso:
+    name: Build Live ISO in Privileged Debian Container
+    needs: build-binaries
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 下载静态二进制 Artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: homelab-binaries-amd64
+          path: dist/bin
+
+      - name: 缓存 APT 与 live-build 缓存目录
+        uses: actions/cache@v4
+        with:
+          path: |
+            .ci-cache/apt
+            .ci-cache/lb
+          key: iso-cache-${{ needs.build-binaries.outputs.suite }}-${{ hashFiles('packaging/iso/config/package-lists/*.list.chroot') }}
+          restore-keys: |
+            iso-cache-${{ needs.build-binaries.outputs.suite }}-
+
+      - name: 在 --privileged Debian 容器中执行 live-build
+        env:
+          VERSION: ${{ needs.build-binaries.outputs.version }}
+          SUITE: ${{ needs.build-binaries.outputs.suite }}
+          MIRROR: ${{ needs.build-binaries.outputs.mirror }}
+          BACKPORTS: ${{ needs.build-binaries.outputs.backports }}
+        run: |
+          SUITE="${SUITE:-trixie}"
+          case "${SUITE}" in
+            trixie|bookworm) ;;
+            *)
+              echo "[错误] 不支持的目标 suite: '${SUITE}'（仅允许 trixie 或 bookworm）" >&2
+              exit 2
+              ;;
+          esac
+          mkdir -p .ci-cache/apt .ci-cache/lb dist/iso
+          chmod 0755 dist/bin/homelabd dist/bin/rescue-tui
+          BACKPORTS_FLAG=""
+          if [[ "${BACKPORTS}" == "true" ]]; then
+            BACKPORTS_FLAG="--backports"
+          fi
+          docker run --rm --privileged \
+            -v "${PWD}:/workspace" \
+            -v "${PWD}/.ci-cache/apt:/var/cache/apt/archives" \
+            -w /workspace \
+            -e HOMELAB_PREBUILT_BIN_DIR=/workspace/dist/bin \
+            "debian:${SUITE}" \
+            bash -euo pipefail -c "
+              apt-get update
+              DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+                live-build debootstrap squashfs-tools xorriso dosfstools ca-certificates git
+              bash packaging/iso/build.sh \
+                --suite '${SUITE}' \
+                --mirror '${MIRROR}' \
+                --version '${VERSION}' \
+                --arch amd64 \
+                --output-dir /workspace/dist/iso \
+                ${BACKPORTS_FLAG}
+            "
+
+      - name: 上传 ISO 与校验产物 Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: homelab-iso-artifacts
+          path: |
+            dist/iso/*.iso
+            dist/iso/SHA256SUMS
+            dist/iso/build-manifest.txt
+          retention-days: 14
+
+  qemu-smoke-test:
+    name: QEMU Headless ISO Boot Smoke Test
+    needs:
+      - build-binaries
+      - build-iso
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 下载 ISO Artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: homelab-iso-artifacts
+          path: dist/iso
+
+      - name: 安装 QEMU (qemu-system-x86)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends qemu-system-x86
+
+      - name: 执行无头串口引导冒烟测试
+        run: |
+          ISO_FILE="$(find dist/iso -maxdepth 1 -type f -name '*.iso' | head -n 1)"
+          test -n "${ISO_FILE}"
+          bash packaging/iso/smoke-test-qemu.sh --iso "${ISO_FILE}" --timeout 180
+
+  release-artifacts:
+    name: Archive & Publish GitHub Release
+    needs:
+      - build-binaries
+      - qemu-smoke-test
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: 下载已通过冒烟的 ISO 产物
+        uses: actions/download-artifact@v4
+        with:
+          name: homelab-iso-artifacts
+          path: dist/iso
+
+      - name: 校验 SHA256SUMS
+        run: |
+          cd dist/iso
+          sha256sum -c SHA256SUMS
+          cat build-manifest.txt
+
+      - name: 发布至 GitHub Release（仅 v* tag 触发）
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/iso/*.iso
+            dist/iso/SHA256SUMS
+            dist/iso/build-manifest.txt

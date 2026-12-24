@@ -1,0 +1,8 @@
+# 计算双引擎（KVM/libvirt + Debian 原生 docker.io/docker-compose，不内置 OpenWrt 固件）
+qemu-system-x86
+libvirt-daemon-system
+virtinst
+ovmf
+docker.io
+docker-compose
+# 如启用 config/archives/docker.list.chroot 官方源，可替换为 docker-ce 与 docker-compose-plugin

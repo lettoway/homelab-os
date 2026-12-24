@@ -1,0 +1,129 @@
+package osadapter
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestWriteFileAtomic(t *testing.T) {
+	tmpDir := t.TempDir()
+	target := filepath.Join(tmpDir, "nested", "state.yaml")
+
+	if err := WriteFileAtomic(target, []byte("revision: 1\n"), 0o644); err != nil {
+		t.Fatalf("首次原子写入失败: %v", err)
+	}
+	got, err := os.ReadFile(target)
+	if err != nil {
+		t.Fatalf("读取目标文件失败: %v", err)
+	}
+	if string(got) != "revision: 1\n" {
+		t.Fatalf("写入内容不匹配: got=%q", string(got))
+	}
+
+	// 覆盖写入，验证原子替换且不残留临时文件
+	if err := WriteFileAtomic(target, []byte("revision: 2\n"), 0o644); err != nil {
+		t.Fatalf("覆盖原子写入失败: %v", err)
+	}
+	got, err = os.ReadFile(target)
+	if err != nil {
+		t.Fatalf("读取覆盖后的目标文件失败: %v", err)
+	}
+	if string(got) != "revision: 2\n" {
+		t.Fatalf("覆盖内容不匹配: got=%q", string(got))
+	}
+
+	entries, err := os.ReadDir(filepath.Dir(target))
+	if err != nil {
+		t.Fatalf("读取父目录失败: %v", err)
+	}
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), ".homelab-tmp-") {
+			t.Fatalf("检测到未清理的临时文件: %s", entry.Name())
+		}
+	}
+}
+
+func TestMockAdapter(t *testing.T) {
+	m := NewMockAdapter()
+
+	if err := m.WriteFileAtomic("/etc/homelab/test.conf", []byte("hello"), 0o644); err != nil {
+		t.Fatalf("MockAdapter 写入失败: %v", err)
+	}
+	data, err := m.ReadFile("/etc/homelab/test.conf")
+	if err != nil || string(data) != "hello" {
+		t.Fatalf("MockAdapter 读取异常: data=%q err=%v", string(data), err)
+	}
+	if err := m.CopySnapshot("/etc/homelab/test.conf", "/etc/homelab/test.bak"); err != nil {
+		t.Fatalf("MockAdapter 拷贝失败: %v", err)
+	}
+
+	// 注入写错误
+	wantWriteErr := errors.New("模拟磁盘满")
+	m.InjectWriteError("/etc/homelab/fail.conf", wantWriteErr)
+	if err := m.WriteFileAtomic("/etc/homelab/fail.conf", []byte("x"), 0o644); !errors.Is(err, wantWriteErr) {
+		t.Fatalf("预期注入写错误 %v，实际 %v", wantWriteErr, err)
+	}
+
+	// 注入命令错误并校验命令记录
+	wantCmdErr := errors.New("exit status 1")
+	m.InjectCommandResult("ip", CommandResult{Stderr: "RTNETLINK answers: Operation not permitted", Err: wantCmdErr})
+	_, stderr, err := m.RunCommand(context.Background(), "ip", "link", "show")
+	if !errors.Is(err, wantCmdErr) {
+		t.Fatalf("预期注入命令错误 %v，实际 %v", wantCmdErr, err)
+	}
+	if stderr == "" {
+		t.Fatalf("预期返回注入的 stderr")
+	}
+	cmds := m.RecordedCommands()
+	if len(cmds) != 1 || cmds[0].Name != "ip" || len(cmds[0].Args) != 2 {
+		t.Fatalf("命令记录异常: %+v", cmds)
+	}
+
+	// 验证 ReadDir / ReadLink / Stat
+	m.SetSymlink("/sys/class/net/enp1s0/device", "../../../0000:01:00.0")
+	m.SetSymlink("/sys/class/net/enp1s0/device/driver", "../../../../bus/pci/drivers/igc")
+	_ = m.WriteFileAtomic("/sys/class/net/enp1s0/address", []byte("52:54:00:12:34:01\n"), 0o644)
+
+	entries, err := m.ReadDir("/sys/class/net")
+	if err != nil || len(entries) != 1 || entries[0] != "enp1s0" {
+		t.Fatalf("MockAdapter ReadDir 异常: entries=%v err=%v", entries, err)
+	}
+	target, err := m.ReadLink("/sys/class/net/enp1s0/device")
+	if err != nil || target != "../../../0000:01:00.0" {
+		t.Fatalf("MockAdapter ReadLink 异常: target=%q err=%v", target, err)
+	}
+	fi, err := m.Stat("/sys/class/net/enp1s0/address")
+	if err != nil || fi.IsDir() || fi.Size() == 0 {
+		t.Fatalf("MockAdapter Stat 异常: fi=%v err=%v", fi, err)
+	}
+}
+
+func TestDryRunAdapter(t *testing.T) {
+	d := NewDryRunAdapter(nil)
+	if !d.IsDryRun() {
+		t.Fatalf("DryRunAdapter.IsDryRun() 必须返回 true")
+	}
+
+	nonExistent := filepath.Join(t.TempDir(), "should-not-be-created.txt")
+	if err := d.WriteFileAtomic(nonExistent, []byte("test"), 0o644); err != nil {
+		t.Fatalf("DryRunAdapter 写拦截不应报错: %v", err)
+	}
+	if _, err := os.Stat(nonExistent); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("DryRunAdapter 不得创建真实宿主机文件")
+	}
+
+	stdout, _, err := d.RunCommand(context.Background(), "nft", "-f", "/etc/nftables.conf")
+	if err != nil {
+		t.Fatalf("DryRunAdapter 命令拦截不应报错: %v", err)
+	}
+	if !strings.Contains(stdout, "[DRY-RUN]") {
+		t.Fatalf("预期输出包含 [DRY-RUN] 摘要，实际: %q", stdout)
+	}
+	if len(d.AuditEntries()) < 2 {
+		t.Fatalf("预期至少记录 2 条审计条目，实际 %d", len(d.AuditEntries()))
+	}
+}

@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+# live-build 核心配置模板（由 packaging/iso/build.sh 通过环境变量参数化调用）
+set -euo pipefail
+
+SUITE="${HOMELAB_SUITE:-trixie}"
+ARCH="${HOMELAB_ARCH:-amd64}"
+MIRROR="${HOMELAB_MIRROR:-https://deb.debian.org/debian}"
+VERSION="${HOMELAB_VERSION:-v0.1.0-dev}"
+BACKPORTS="${HOMELAB_BACKPORTS:-false}"
+
+LB_ARGS=(
+  --mode debian
+  --distribution "${SUITE}"
+  --architectures "${ARCH}"
+  --archive-areas "main contrib non-free-firmware"
+  --binary-images iso-hybrid
+  --bootloaders "grub-pc,grub-efi"
+  --debian-installer none
+  --iso-application "Homelab OS ${VERSION}"
+  --iso-volume "HOMELAB_OS_${VERSION}"
+  --mirror-bootstrap "${MIRROR}"
+  --mirror-chroot "${MIRROR}"
+  --mirror-binary "${MIRROR}"
+  --security true
+  --updates true
+  --apt-recommends false
+  --apt-secure true
+  --memtest none
+  --win32-loader false
+)
+
+if [[ "${BACKPORTS}" == "true" ]]; then
+  LB_ARGS+=(--backports true)
+else
+  LB_ARGS+=(--backports false)
+fi
+
+lb config noauto "${LB_ARGS[@]}" "${@}"

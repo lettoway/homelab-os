@@ -1,213 +1,343 @@
 <!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-theme="dark">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Homelab OS 控制面</title>
   <style>
-    :root {
-      --bg: #0f172a;
-      --surface: #1e293b;
-      --surface-alt: #111827;
-      --border: #334155;
-      --text: #e2e8f0;
-      --muted: #94a3b8;
-      --accent: #38bdf8;
-      --ok: #22c55e;
+    :root, html[data-theme="dark"] {
+      --bg-canvas: #0b0e14;
+      --bg-surface: #121721;
+      --bg-elevated: #181f2c;
+      --border-subtle: #232c3d;
+      --text-primary: #e5edf7;
+      --text-muted: #94a3b8;
+      --accent: #3b82f6;
+      --ok: #10b981;
       --warn: #f59e0b;
-      --err: #ef4444;
+      --danger: #ef4444;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    }
+    html[data-theme="light"] {
+      --bg-canvas: #f1f5f9;
+      --bg-surface: #ffffff;
+      --bg-elevated: #f8fafc;
+      --border-subtle: #cbd5e1;
+      --text-primary: #0f172a;
+      --text-muted: #475569;
+      --accent: #2563eb;
+      --ok: #059669;
+      --warn: #d97706;
+      --danger: #dc2626;
     }
     * { box-sizing: border-box; }
     body {
       margin: 0;
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-      background: var(--bg);
-      color: var(--text);
+      background: var(--bg-canvas);
+      color: var(--text-primary);
       line-height: 1.5;
-      font-size: 14px;
+      font-size: 13.5px;
     }
-    header {
-      padding: 14px 20px;
-      border-bottom: 1px solid var(--border);
-      background: var(--surface-alt);
+    .mono { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+    header.topbar {
+      position: sticky;
+      top: 0;
+      z-index: 20;
+      padding: 12px 20px;
+      border-bottom: 1px solid var(--border-subtle);
+      background: var(--bg-surface);
       display: flex;
       flex-wrap: wrap;
       align-items: center;
       justify-content: space-between;
       gap: 12px;
     }
-    .brand { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
-    .brand h1 { margin: 0; font-size: 17px; color: var(--accent); }
-    .auth-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-    input[type="text"], input[type="password"], input[type="number"], select {
-      background: var(--bg);
-      border: 1px solid var(--border);
-      color: var(--text);
+    .brand { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+    .brand h1 { margin: 0; font-size: 16px; font-weight: 700; color: var(--text-primary); letter-spacing: 0.2px; }
+    .top-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+    .sub-auth {
+      padding: 8px 20px;
+      background: var(--bg-elevated);
+      border-bottom: 1px solid var(--border-subtle);
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .sub-auth-group { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+    input[type="text"], input[type="password"], input[type="number"], select, textarea {
+      background: var(--bg-canvas);
+      border: 1px solid var(--border-subtle);
+      color: var(--text-primary);
       padding: 6px 10px;
       border-radius: 6px;
       font-size: 13px;
     }
-    input:focus, select:focus { outline: 1px solid var(--accent); border-color: var(--accent); }
+    input:focus, select:focus, textarea:focus { outline: 1px solid var(--accent); border-color: var(--accent); }
     button {
       background: var(--accent);
-      color: #0f172a;
-      border: none;
+      color: #fff;
+      border: 1px solid transparent;
       padding: 6px 12px;
       border-radius: 6px;
       font-weight: 600;
-      font-size: 13px;
+      font-size: 12.5px;
       cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
     }
-    button.secondary { background: var(--border); color: var(--text); }
-    button.danger { background: var(--err); color: #fff; }
-    button.ok { background: var(--ok); color: #052e16; }
+    button.secondary { background: var(--bg-elevated); color: var(--text-primary); border-color: var(--border-subtle); }
+    button.danger { background: var(--danger); color: #fff; }
+    button.ok { background: var(--ok); color: #fff; }
+    button.warn { background: var(--warn); color: #0b0e14; }
     button:disabled { opacity: 0.45; cursor: not-allowed; }
+    @keyframes spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
+    .spinning svg { animation: spin 0.9s linear infinite; }
     .badge {
-      display: inline-block;
-      padding: 2px 8px;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 2px 9px;
       border-radius: 999px;
-      font-size: 12px;
+      font-size: 11.5px;
       font-weight: 600;
+      border: 1px solid transparent;
     }
-    .badge-ok { background: rgba(34, 197, 94, 0.2); color: var(--ok); }
-    .badge-warn { background: rgba(245, 158, 11, 0.22); color: var(--warn); }
-    .badge-err { background: rgba(239, 68, 68, 0.22); color: var(--err); }
-    .badge-info { background: rgba(56, 189, 248, 0.2); color: var(--accent); }
+    .badge-ok { background: rgba(16, 185, 129, 0.16); color: var(--ok); border-color: rgba(16, 185, 129, 0.35); }
+    .badge-warn { background: rgba(245, 158, 11, 0.16); color: var(--warn); border-color: rgba(245, 158, 11, 0.45); }
+    .badge-err { background: rgba(239, 68, 68, 0.16); color: var(--danger); border-color: rgba(239, 68, 68, 0.45); }
+    .badge-info { background: rgba(59, 130, 246, 0.16); color: var(--accent); border-color: rgba(59, 130, 246, 0.35); }
+    .badge-real { background: rgba(245, 158, 11, 0.18); color: var(--warn); border: 1.5px solid var(--warn); }
     .banner {
       display: none;
       padding: 10px 20px;
-      border-bottom: 1px solid var(--border);
+      border-bottom: 1px solid var(--border-subtle);
       align-items: center;
       justify-content: space-between;
       flex-wrap: wrap;
       gap: 10px;
     }
     .banner.show { display: flex; }
-    .banner-safe { background: rgba(239, 68, 68, 0.18); color: #fecaca; border-color: var(--err); }
-    .banner-tx { background: rgba(245, 158, 11, 0.18); color: #fde68a; border-color: var(--warn); }
-    .banner-actions { display: flex; gap: 8px; }
+    .banner-safe { background: rgba(239, 68, 68, 0.16); color: var(--danger); border-color: var(--danger); }
+    .banner-tx { background: rgba(245, 158, 11, 0.16); color: var(--warn); border-color: var(--warn); }
     nav.tabs {
       display: flex;
       flex-wrap: wrap;
       gap: 6px;
-      padding: 12px 20px 0;
-      border-bottom: 1px solid var(--border);
-      background: var(--surface-alt);
+      padding: 10px 20px 0;
+      border-bottom: 1px solid var(--border-subtle);
+      background: var(--bg-surface);
     }
     .tab-btn {
       background: transparent;
-      color: var(--muted);
+      color: var(--text-muted);
       border: 1px solid transparent;
       border-bottom: none;
       border-radius: 6px 6px 0 0;
       padding: 8px 14px;
     }
     .tab-btn.active {
-      background: var(--bg);
+      background: var(--bg-canvas);
       color: var(--accent);
-      border-color: var(--border);
+      border-color: var(--border-subtle);
     }
     .toast-bar {
-      margin: 12px 20px 0;
+      position: fixed;
+      right: 20px;
+      bottom: 20px;
+      z-index: 60;
+      max-width: 480px;
       padding: 10px 14px;
       border-radius: 8px;
-      border: 1px solid var(--border);
-      background: var(--surface);
+      border: 1px solid var(--border-subtle);
+      background: var(--bg-elevated);
+      box-shadow: 0 12px 30px rgba(0, 0, 0, 0.35);
       display: none;
-      justify-content: space-between;
       align-items: center;
       gap: 10px;
     }
     .toast-bar.show { display: flex; }
-    .toast-ok { border-color: var(--ok); color: #bbf7d0; }
-    .toast-warn { border-color: var(--warn); color: #fde68a; }
-    .toast-err { border-color: var(--err); color: #fecaca; }
-    main { max-width: 1240px; margin: 16px auto 40px; padding: 0 20px; }
+    .toast-ok { border-color: var(--ok); }
+    .toast-warn { border-color: var(--warn); }
+    .toast-err { border-color: var(--danger); }
+    main { max-width: 1320px; margin: 16px auto 48px; padding: 0 20px; }
     .tab-panel { display: none; gap: 16px; flex-direction: column; }
     .tab-panel.active { display: flex; }
-    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 16px; }
+    .kpi-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; }
+    .kpi-card {
+      background: var(--bg-surface);
+      border: 1px solid var(--border-subtle);
+      border-radius: 10px;
+      padding: 14px 16px;
+    }
+    .kpi-label { font-size: 12px; color: var(--text-muted); }
+    .kpi-value { font-size: 18px; font-weight: 700; margin-top: 4px; }
+    .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(380px, 1fr)); gap: 16px; }
     .card {
-      background: var(--surface);
-      border: 1px solid var(--border);
+      background: var(--bg-surface);
+      border: 1px solid var(--border-subtle);
       border-radius: 10px;
       padding: 16px;
     }
     .card h2 {
       margin: 0 0 12px;
-      font-size: 15px;
-      color: var(--accent);
-      border-bottom: 1px solid var(--border);
+      font-size: 14.5px;
+      color: var(--text-primary);
+      border-bottom: 1px solid var(--border-subtle);
       padding-bottom: 8px;
       display: flex;
       justify-content: space-between;
       align-items: center;
+      flex-wrap: wrap;
       gap: 8px;
     }
-    .muted { color: var(--muted); font-size: 13px; }
-    .empty { color: var(--muted); font-style: italic; padding: 8px 0; }
-    table { width: 100%; border-collapse: collapse; font-size: 13px; }
-    th, td { text-align: left; padding: 7px 8px; border-bottom: 1px solid var(--border); vertical-align: middle; }
-    th { color: var(--muted); font-weight: 600; }
+    .muted { color: var(--text-muted); font-size: 12.5px; }
+    .empty { color: var(--text-muted); font-style: italic; padding: 8px 0; }
+    table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+    th, td { text-align: left; padding: 7px 8px; border-bottom: 1px solid var(--border-subtle); vertical-align: middle; }
+    th { color: var(--text-muted); font-weight: 600; }
     .row-actions { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
-    pre {
+    .form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 10px; margin-bottom: 10px; }
+    .field { display: flex; flex-direction: column; gap: 4px; }
+    .field label { font-size: 12px; color: var(--text-muted); }
+    .seg-group { display: inline-flex; border: 1px solid var(--border-subtle); border-radius: 6px; overflow: hidden; }
+    .seg-btn { border-radius: 0; background: var(--bg-elevated); color: var(--text-muted); border: none; padding: 5px 12px; }
+    .seg-btn.active { background: var(--accent); color: #fff; }
+    .stage-bar { display: grid; grid-template-columns: repeat(5, 1fr); gap: 8px; margin: 12px 0; }
+    .stage-step {
+      padding: 8px 10px;
+      border-radius: 8px;
+      border: 1px solid var(--border-subtle);
+      background: var(--bg-elevated);
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+    .stage-step.done { border-color: var(--ok); }
+    .stage-step.running { border-color: var(--accent); }
+    .stage-step.failed { border-color: var(--danger); }
+    .log-terminal {
+      background: #090c10;
+      color: #cbd5e1;
+      border: 1px solid #1e293b;
+      border-radius: 8px;
+      padding: 10px 12px;
+      font-family: var(--mono);
+      font-size: 12.5px;
+      height: 260px;
+      overflow-y: auto;
+      line-height: 1.45;
+    }
+    .log-line { white-space: pre-wrap; word-break: break-word; padding: 1px 0; }
+    .log-err { color: #f87171; }
+    .log-warn { color: #fbbf24; }
+    .log-ok { color: #34d399; }
+    .sha-diff-char-bad { background: rgba(239, 68, 68, 0.35); color: #fecaca; border-radius: 2px; }
+    pre.code-box {
       margin: 8px 0 0;
-      background: #0b1120;
+      background: #090c10;
+      color: #cbd5e1;
       padding: 10px;
       border-radius: 6px;
+      border: 1px solid var(--border-subtle);
       overflow-x: auto;
+      font-family: var(--mono);
       font-size: 12px;
-      color: #cbd5e1;
-      max-height: 280px;
+      max-height: 260px;
       white-space: pre-wrap;
       word-break: break-word;
     }
-    details { margin-top: 8px; border: 1px solid var(--border); border-radius: 6px; padding: 6px 10px; background: #0b1120; }
-    summary { cursor: pointer; color: var(--accent); font-weight: 600; font-size: 13px; }
-    .form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 10px; margin-bottom: 12px; }
-    .field { display: flex; flex-direction: column; gap: 4px; }
-    .field label { font-size: 12px; color: var(--muted); }
-    .disk-checks { display: flex; flex-direction: column; gap: 6px; margin: 8px 0 12px; }
-    .check-row { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border: 1px solid var(--border); border-radius: 6px; background: #0b1120; }
-    .confirm-box { display: flex; align-items: center; gap: 8px; margin: 10px 0; padding: 8px 10px; border: 1px dashed var(--warn); border-radius: 6px; background: rgba(245, 158, 11, 0.08); }
+    details { margin-top: 8px; border: 1px solid var(--border-subtle); border-radius: 6px; padding: 6px 10px; background: var(--bg-elevated); }
+    summary { cursor: pointer; color: var(--accent); font-weight: 600; font-size: 12.5px; }
+    .disk-checks { display: flex; flex-direction: column; gap: 6px; margin: 8px 0 10px; }
+    .check-row { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border: 1px solid var(--border-subtle); border-radius: 6px; background: var(--bg-elevated); }
+    .confirm-box { display: flex; align-items: center; gap: 8px; margin: 8px 0; padding: 8px 10px; border: 1px dashed var(--warn); border-radius: 6px; background: rgba(245, 158, 11, 0.08); }
+    .pill-list { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0; }
+    .modal-backdrop {
+      position: fixed;
+      inset: 0;
+      z-index: 50;
+      background: rgba(5, 8, 14, 0.72);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 16px;
+    }
+    .modal-backdrop.open { display: flex; }
+    .modal-dialog {
+      width: 100%;
+      max-width: 480px;
+      background: #121721;
+      color: #e5edf7;
+      border: 1px solid #232c3d;
+      border-top: 3px solid var(--accent);
+      border-radius: 10px;
+      padding: 18px;
+      box-shadow: 0 20px 50px rgba(0, 0, 0, 0.55);
+    }
+    .modal-dialog.amber { border-top-color: var(--warn); }
+    .modal-dialog.red { border-top-color: var(--danger); }
+    .modal-dialog h3 { margin: 0 0 10px; font-size: 15px; }
+    .modal-footer { margin-top: 14px; display: flex; justify-content: flex-end; gap: 8px; }
+    .slider-warn { color: var(--warn); font-weight: 600; }
   </style>
 </head>
 <body>
-  <header>
+  <header class="topbar">
     <div class="brand">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+        <rect x="3" y="3" width="18" height="7" rx="2"></rect>
+        <rect x="3" y="14" width="18" height="7" rx="2"></rect>
+      </svg>
       <h1>Homelab OS 控制面</h1>
-      <span id="badgeStatus" class="badge badge-info">status: -</span>
-      <span id="badgeRev" class="badge badge-info">rev: -</span>
-      <span id="badgeTx" class="badge badge-info">tx: -</span>
-      <span id="badgeAdapterMode" class="badge badge-info">mode: -</span>
+      <span id="badgeStatus" class="badge badge-info mono">status: -</span>
+      <span id="badgeRev" class="badge badge-info mono">rev: -</span>
+      <span id="badgeTx" class="badge badge-info mono">tx: -</span>
       <span id="badgeDryRun" class="badge badge-warn" style="display:none">DRY-RUN</span>
       <span id="badgeSafeMode" class="badge badge-err" style="display:none">SAFE-MODE</span>
     </div>
-    <div class="auth-bar">
-      <input id="tokenInput" type="password" placeholder="Bearer Token（仅存 sessionStorage）" autocomplete="off">
-      <button id="saveTokenBtn" type="button">保存并刷新</button>
-      <button id="clearTokenBtn" type="button" class="secondary">清除</button>
-      <button id="refreshAllBtn" type="button" class="secondary">刷新全部</button>
+    <div class="top-actions">
+      <button id="refreshAllBtn" type="button" class="secondary" title="快捷键 r">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+          <path d="M21 12a9 9 0 1 1-2.64-6.36"></path><polyline points="21 3 21 9 15 9"></polyline>
+        </svg>
+        <span>刷新</span>
+      </button>
+      <span id="badgeAdapterMode" class="badge badge-info mono">mode: dry-run</span>
+      <button id="themeToggleBtn" type="button" class="secondary">切换浅色</button>
       <button id="diagExportBtn" type="button" class="secondary">导出脱敏诊断包</button>
     </div>
   </header>
+
+  <div class="sub-auth">
+    <div class="sub-auth-group">
+      <input id="tokenInput" type="password" placeholder="Bearer Token（仅存 sessionStorage）" autocomplete="off" style="min-width:240px">
+      <button id="saveTokenBtn" type="button">保存 Token</button>
+      <button id="clearTokenBtn" type="button" class="secondary">清除</button>
+    </div>
+    <span class="muted">快捷键：<span class="mono">1-4</span> 切 Tab · <span class="mono">r</span> 刷新 · <span class="mono">Esc</span> 关弹窗</span>
+  </div>
 
   <div id="safeModeBanner" class="banner banner-safe">
     <span id="safeModeText">当前处于 SAFE-MODE，全部写操作按钮已禁用，仅允许只读查询与事务回滚。</span>
   </div>
 
   <div id="activeTxBanner" class="banner banner-tx">
-    <span id="activeTxText">检测到待确认事务（PENDING_CONFIRM）</span>
-    <div class="banner-actions">
-      <button id="txConfirmBtn" type="button" class="ok" data-write-op="true">Confirm 提交</button>
-      <button id="txRollbackBtn" type="button" class="danger">Rollback 回滚</button>
+    <span id="activeTxText" class="mono">检测到待确认事务（PENDING_CONFIRM）</span>
+    <div class="row-actions">
+      <button id="txConfirmBtn" type="button" class="ok" data-write-op="true">Confirm 确认提交</button>
+      <button id="txRollbackBtn" type="button" class="danger">Rollback 紧急回滚</button>
     </div>
   </div>
 
   <nav class="tabs" role="tablist">
-    <button class="tab-btn active" type="button" data-tab="overview">概览与硬件</button>
-    <button class="tab-btn" type="button" data-tab="network">网络（systemd-networkd &amp; Blink）</button>
-    <button class="tab-btn" type="button" data-tab="compute">OpenWrt 与 Compose</button>
-    <button class="tab-btn" type="button" data-tab="storage">存储与共享</button>
+    <button class="tab-btn active" type="button" data-tab="overview">1. 总览</button>
+    <button class="tab-btn" type="button" data-tab="network">2. 网络与直通</button>
+    <button class="tab-btn" type="button" data-tab="storage">3. 存储与迁移</button>
+    <button class="tab-btn" type="button" data-tab="compute">4. OpenWrt 与构建器</button>
   </nav>
 
   <div id="toastBar" class="toast-bar" role="status">
@@ -216,41 +346,60 @@
   </div>
 
   <main>
-    <!-- Tab 1: 概览与硬件 -->
+    <!-- Tab 1: 总览 -->
     <section id="tab-overview" class="tab-panel active">
-      <div class="card">
-        <h2>统一健康探测与安全护栏 (/api/v1/health/probe)</h2>
-        <div id="healthProbeSummary" class="muted">加载中...</div>
-        <div id="healthProbeDetails"></div>
+      <div class="kpi-grid">
+        <div class="kpi-card">
+          <div class="kpi-label">执行模式 (adapter_mode)</div>
+          <div id="kpiMode" class="kpi-value mono">-</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">Commit-Confirm 状态</div>
+          <div id="kpiTxState" class="kpi-value mono">-</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">存储磁盘 / OS 盘保护</div>
+          <div id="kpiDisks" class="kpi-value mono">-</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">管理网口红盾保护</div>
+          <div id="kpiMgmt" class="kpi-value mono">-</div>
+        </div>
       </div>
 
-      <div class="grid">
+      <div class="grid-2">
         <div class="card">
-          <h2>声明式状态 (/api/v1/state)</h2>
-          <div id="stateSummary" class="muted">加载中...</div>
-          <div id="statePortsBox"></div>
+          <h2>统一健康探测与安全护栏 (/api/v1/health/probe)</h2>
+          <div id="healthProbeSummary" class="muted">加载中...</div>
+          <div id="healthProbeDetails"></div>
         </div>
         <div class="card">
-          <h2>启动编排状态 (/api/v1/compute/orchestrator/status)</h2>
-          <div id="orchSummary" class="muted">加载中...</div>
+          <h2>最近事务时间线 (last_tx_event.json)</h2>
+          <div id="lastTxEventBox" class="muted">加载中...</div>
+          <div id="orchSummary" class="muted" style="margin-top:10px">启动编排：加载中...</div>
           <div id="orchStepsBox"></div>
         </div>
       </div>
 
       <div class="card">
-        <h2>硬件只读探测 (/api/v1/hardware/inventory)</h2>
-        <div id="iommuSummary" class="muted">IOMMU: 加载中...</div>
-        <div id="hwNicsBox"></div>
-        <div id="hwIommuBox"></div>
-        <div id="hwDisksBox"></div>
+        <h2>声明式状态与端口角色 (/api/v1/state)</h2>
+        <div id="stateSummary" class="muted">加载中...</div>
+        <div id="statePortsBox"></div>
       </div>
     </section>
 
-    <!-- Tab 2: 网络 -->
+    <!-- Tab 2: 网络与直通 -->
     <section id="tab-network" class="tab-panel">
       <div class="card">
+        <h2>硬件网卡与 virtio/PCIe 溯源 (/api/v1/hardware/inventory)</h2>
+        <div id="iommuSummary" class="muted">IOMMU: 加载中...</div>
+        <div id="hwNicsBox"></div>
+        <div id="hwIommuBox"></div>
+      </div>
+
+      <div class="card">
         <h2>
-          <span>systemd-networkd 托管配置预览 (/api/v1/network/preview)</span>
+          <span>systemd-networkd 托管前缀预览 (50-homelab-*)</span>
           <span class="row-actions">
             <button id="netRefreshBtn" type="button" class="secondary">刷新预览</button>
             <button id="netApplyBtn" type="button" data-write-op="true">应用托管网络配置</button>
@@ -258,7 +407,7 @@
         </h2>
         <div id="netPreviewSummary" class="muted">加载中...</div>
         <div id="netFilesBox"></div>
-        <pre id="netActionOut" style="display:none"></pre>
+        <pre id="netActionOut" class="code-box" style="display:none"></pre>
       </div>
 
       <div class="card">
@@ -267,57 +416,14 @@
       </div>
     </section>
 
-    <!-- Tab 3: OpenWrt 与 Compose -->
-    <section id="tab-compute" class="tab-panel">
-      <div class="grid">
-        <div class="card">
-          <h2>OpenWrt KVM 生命周期</h2>
-          <div id="openwrtStatusBox" class="muted">加载中...</div>
-          <div class="row-actions" style="margin-top:12px">
-            <button id="owDeployBtn" type="button" data-write-op="true">Deploy</button>
-            <button id="owStartBtn" type="button" class="ok" data-write-op="true">Start</button>
-            <button id="owStopBtn" type="button" class="danger" data-write-op="true">Stop</button>
-            <button id="owRefreshBtn" type="button" class="secondary">刷新状态</button>
-          </div>
-          <div class="field" style="margin-top:14px">
-            <label for="owSourceInput">固件本地路径（.img 或 .img.gz）</label>
-            <div class="row-actions">
-              <input id="owSourceInput" type="text" placeholder="/tmp/openwrt.img.gz" style="flex:1;min-width:200px">
-              <button id="owImportBtn" type="button" data-write-op="true">导入固件</button>
-            </div>
-          </div>
-          <pre id="owActionOut" style="display:none"></pre>
-        </div>
-
-        <div class="card">
-          <h2>Docker Compose 项目列表 (/api/v1/compute/compose)</h2>
-          <div id="composeListBox"></div>
-          <pre id="composeStatusOut" style="display:none"></pre>
-        </div>
-      </div>
-
-      <div class="card">
-        <h2>PVE 虚拟机配置只读迁移预检 (/api/v1/compute/pve/plan)</h2>
-        <div class="field">
-          <label for="pveConfInput">粘贴 PVE /etc/pve/qemu-server/&lt;vmid&gt;.conf 原文（仅只读解析与冲突预检，绝不修改源 VM）</label>
-          <textarea id="pveConfInput" rows="5" placeholder="name: openwrt-vm&#10;cores: 2&#10;memory: 1024&#10;virtio0: local-lvm:vm-101-disk-0&#10;net0: virtio=BC:24:11:AA:BB:CC,bridge=vmbr0" style="background:var(--bg);border:1px solid var(--border);color:var(--text);padding:8px;border-radius:6px;font-family:monospace;font-size:12px;"></textarea>
-        </div>
-        <div class="row-actions" style="margin-top:8px">
-          <button id="pvePlanBtn" type="button" class="secondary">生成只读迁移预检</button>
-        </div>
-        <div id="pvePlanSummary" class="muted" style="margin-top:8px"></div>
-        <pre id="pvePlanOut" style="display:none"></pre>
-      </div>
-    </section>
-
-    <!-- Tab 4: 存储与共享 -->
+    <!-- Tab 3: 存储与迁移 -->
     <section id="tab-storage" class="tab-panel">
       <div class="card">
         <h2>磁盘安全清单 (/api/v1/storage/disks)</h2>
         <div id="storageDisksBox"></div>
       </div>
 
-      <div class="grid">
+      <div class="grid-2">
         <div class="card">
           <h2>存储池列表 (/api/v1/storage/pools)</h2>
           <div id="zfsAvailHint" class="muted">加载中...</div>
@@ -351,22 +457,17 @@
               <input id="poolMountInput" type="text" placeholder="/mnt/pools/media">
             </div>
           </div>
-
-          <div class="muted">勾选参与建池的数据盘（系统盘已自动置灰禁用）：</div>
+          <div class="muted">勾选数据盘（OS 盘已红盾禁用）：</div>
           <div id="poolDiskChecks" class="disk-checks"></div>
-
           <div class="row-actions">
             <button id="poolPlanBtn" type="button" class="secondary">1. Plan（干跑预览）</button>
           </div>
-          <pre id="poolPlanOut" style="display:none"></pre>
-
+          <pre id="poolPlanOut" class="code-box" style="display:none"></pre>
           <label class="confirm-box">
             <input id="poolConfirmCheck" type="checkbox">
             <span>我确认执行此操作（confirm: true）</span>
           </label>
-          <div class="row-actions">
-            <button id="poolCreateBtn" type="button" class="danger" data-write-op="true" disabled>2. Create（创建存储池）</button>
-          </div>
+          <button id="poolCreateBtn" type="button" class="danger" data-write-op="true" disabled>2. Create（创建存储池）</button>
         </div>
       </div>
 
@@ -380,21 +481,332 @@
         </h2>
         <div id="sharesPreviewBox"></div>
       </div>
+
+      <div class="card">
+        <h2>
+          <span>PVE 虚拟机配置只读迁移预检 (/api/v1/compute/pve/plan)</span>
+          <span class="row-actions">
+            <button id="pveCopyXmlBtn" type="button" class="secondary" disabled>复制 domain.xml</button>
+            <button id="pveDownloadXmlBtn" type="button" class="secondary" disabled>下载 domain.xml</button>
+          </span>
+        </h2>
+        <div class="field">
+          <label for="pveConfInput">粘贴 PVE /etc/pve/qemu-server/&lt;vmid&gt;.conf 原文（绝不修改源 VM）</label>
+          <textarea id="pveConfInput" rows="4" class="mono" placeholder="name: openwrt-vm&#10;cores: 2&#10;memory: 1024&#10;virtio0: local-lvm:vm-101-disk-0&#10;net0: virtio=BC:24:11:AA:BB:CC,bridge=vmbr0"></textarea>
+        </div>
+        <div class="row-actions" style="margin-top:8px">
+          <button id="pvePlanBtn" type="button">生成只读迁移预检</button>
+        </div>
+        <div id="pvePlanSummary" class="muted" style="margin-top:8px"></div>
+        <pre id="pvePlanOut" class="code-box" style="display:none"></pre>
+      </div>
+    </section>
+
+    <!-- Tab 4: OpenWrt 与构建器 -->
+    <section id="tab-compute" class="tab-panel">
+      <!-- 卡片 1: 宿主预检、现网提取/备份与 99-homelab-init -->
+      <div class="card">
+        <h2>
+          <span>OpenWrt 构建宿主预检、现网基线与 99-homelab-init</span>
+          <span class="row-actions">
+            <button id="owPrecheckBtn" type="button" class="secondary">检测编译宿主</button>
+            <button id="owLiveProbeBtn" type="button" class="secondary">提取现网插件与主题 (opkg/apk)</button>
+            <button id="owLiveBackupBtn" type="button" class="secondary" data-write-op="true">备份现网 OpenWrt 配置</button>
+          </span>
+        </h2>
+        <div id="builderPrecheckBox" class="muted">加载中...</div>
+        <div id="builderLiveStatusBox" class="muted" style="margin-top:6px">现网基线：尚未采集（支持在线 SSH 提取或下方离线粘贴 .manifest / opkg）</div>
+
+        <details>
+          <summary>离线基线导入（粘贴 .manifest / opkg list-installed / apk info）</summary>
+          <div class="form-grid" style="margin-top:8px">
+            <div class="field">
+              <label for="baselineFormatSelect">基线格式</label>
+              <select id="baselineFormatSelect">
+                <option value="manifest">.manifest</option>
+                <option value="opkg">opkg list-installed</option>
+                <option value="apk">apk info</option>
+              </select>
+            </div>
+          </div>
+          <textarea id="baselineContentInput" rows="3" class="mono" style="width:100%" placeholder="base-files - 1554&#10;tailscale - 1.76.0"></textarea>
+          <div class="row-actions" style="margin-top:6px">
+            <button id="baselineImportBtn" type="button" class="secondary">导入离线基线</button>
+          </div>
+        </details>
+
+        <div class="form-grid" style="margin-top:12px">
+          <div class="field">
+            <label for="initLanIpInput">LAN IP（留空则保留固件默认）</label>
+            <input id="initLanIpInput" type="text" class="mono" placeholder="例如 192.168.10.2">
+          </div>
+          <div class="field">
+            <label for="initNetmaskInput">子网掩码</label>
+            <input id="initNetmaskInput" type="text" class="mono" placeholder="255.255.255.0">
+          </div>
+          <div class="field">
+            <label for="initGatewayInput">默认网关</label>
+            <input id="initGatewayInput" type="text" class="mono" placeholder="例如 192.168.10.1">
+          </div>
+          <div class="field">
+            <label for="initDnsInput">DNS（空格分隔）</label>
+            <input id="initDnsInput" type="text" class="mono" placeholder="223.5.5.5 119.29.29.29">
+          </div>
+          <div class="field">
+            <label for="initPwdInput">可选初始 root 密码（仅内存使用，绝不回显/落盘）</label>
+            <input id="initPwdInput" type="password" autocomplete="new-password" placeholder="留空则保持默认">
+          </div>
+          <div class="field" style="justify-content:flex-end">
+            <label><input id="initDisableDhcpCheck" type="checkbox" checked> 旁路由关闭 LAN DHCP (dhcp.lan.ignore=1)</label>
+          </div>
+        </div>
+        <div class="row-actions">
+          <button id="previewInitBtn" type="button" class="secondary">预览 99-homelab-init</button>
+          <span id="initBaselineBadge" class="badge badge-info">SSH 基线：待预览</span>
+        </div>
+        <pre id="initPreviewOut" class="code-box" style="display:none"></pre>
+      </div>
+
+      <!-- 卡片 2: 三层防删白名单 -->
+      <div class="card">
+        <h2>三层防删白名单 (ProtectedCorePackages)</h2>
+        <div class="muted">第一层红线硬件与核心（12 包，锁定只读，严禁移除）：</div>
+        <div id="wlRedlineBox" class="pill-list"></div>
+        <div class="form-grid" style="margin-top:10px">
+          <div class="field">
+            <label for="wlThemeInput">活跃主题包（默认 luci-theme-material3）</label>
+            <input id="wlThemeInput" type="text" class="mono" value="luci-theme-material3">
+          </div>
+          <div class="field">
+            <label for="wlUserAddInput">追加用户自定义锁定包（回车或点添加）</label>
+            <div class="row-actions">
+              <input id="wlUserAddInput" type="text" class="mono" placeholder="例如 luci-app-ttyd" style="flex:1">
+              <button id="wlUserAddBtn" type="button" class="secondary">添加</button>
+              <button id="wlSaveBtn" type="button" data-write-op="true">保存白名单</button>
+            </div>
+          </div>
+        </div>
+        <div class="muted">用户自定义锁定包：</div>
+        <div id="wlUserBox" class="pill-list"></div>
+      </div>
+
+      <!-- 卡片 3: 编译流水线、5 阶段步进条、产物核验与暗色日志终端 -->
+      <div class="card">
+        <h2>
+          <span>OpenWrt 编译流水线与 5 阶段监控</span>
+          <span class="row-actions">
+            <span class="badge badge-info mono">/var/lib/homelab-os/openwrt-builder</span>
+            <span class="badge badge-info mono">blkio-weight=200</span>
+          </span>
+        </h2>
+        <div class="grid-2">
+          <div>
+            <div class="form-grid">
+              <div class="field">
+                <label for="bldRepoInput">源码仓库 URL (http/https)</label>
+                <input id="bldRepoInput" type="text" class="mono" value="https://github.com/coolsnowwolf/lede.git">
+              </div>
+              <div class="field">
+                <label for="bldBranchInput">分支</label>
+                <input id="bldBranchInput" type="text" class="mono" value="master">
+              </div>
+              <div class="field">
+                <label for="bldArchInput">目标架构</label>
+                <input id="bldArchInput" type="text" class="mono" value="x86/64">
+              </div>
+              <div class="field">
+                <label>引导目标</label>
+                <div class="seg-group" id="bootTargetGroup">
+                  <button type="button" class="seg-btn" data-boot="seabios">SeaBIOS</button>
+                  <button type="button" class="seg-btn active" data-boot="uefi">UEFI</button>
+                  <button type="button" class="seg-btn" data-boot="both">双目标</button>
+                </div>
+              </div>
+            </div>
+            <div class="row-actions">
+              <label><input id="bldDedupeCheck" type="checkbox" checked> 开启第三方 Feeds 分层去重</label>
+              <label><input id="bldCleanDlCheck" type="checkbox"> 编译前清理 dl/ 顶层 &lt;1KB 残缺文件</label>
+            </div>
+          </div>
+          <div>
+            <div class="field">
+              <label for="bldCpuRange">CPU 核数限制：<span id="bldCpuVal" class="mono">2</span> 核 <span id="bldCpuWarn"></span></label>
+              <input id="bldCpuRange" type="range" min="1" max="16" value="2">
+            </div>
+            <div class="field" style="margin-top:8px">
+              <label for="bldMemRange">内存限制：<span id="bldMemVal" class="mono">4</span> GiB <span id="bldMemWarn"></span></label>
+              <input id="bldMemRange" type="range" min="2" max="32" value="4">
+            </div>
+            <div class="row-actions" style="margin-top:12px">
+              <button id="bldPreviewCfgBtn" type="button" class="secondary">仅生成并预览 .config</button>
+              <button id="bldStartBtn" type="button" data-write-op="true">启动编译</button>
+              <button id="bldCancelBtn" type="button" class="danger" data-write-op="true">取消</button>
+            </div>
+          </div>
+        </div>
+
+        <pre id="dotConfigPreviewOut" class="code-box" style="display:none"></pre>
+
+        <div id="stageBar" class="stage-bar"></div>
+
+        <div id="artifactsBox" style="margin-top:8px"></div>
+
+        <div style="margin-top:12px">
+          <div class="row-actions" style="justify-content:space-between;margin-bottom:6px">
+            <span id="logHeaderLabel" class="muted mono">实时编译日志终端</span>
+            <span class="row-actions">
+              <label class="muted"><input id="logAutoScrollCheck" type="checkbox" checked> 自动滚动</label>
+              <label class="muted"><input id="logOnlyErrCheck" type="checkbox"> 仅看错误</label>
+              <button id="logBackLiveBtn" type="button" class="secondary" style="display:none">返回实时日志</button>
+              <button id="logCopyBtn" type="button" class="secondary">一键复制日志</button>
+            </span>
+          </div>
+          <div id="logTerminal" class="log-terminal"></div>
+        </div>
+      </div>
+
+      <!-- 卡片 4: 两级核查报告与受控换盘门禁 + 历史构建记录 -->
+      <div class="grid-2">
+        <div class="card">
+          <h2>
+            <span>两级核查报告与换盘门禁</span>
+            <span class="row-actions">
+              <span id="diffLevelBadge" class="badge badge-info">尚未核查</span>
+              <button id="exportMdReportBtn" type="button" class="secondary">导出脱敏 Markdown 报告</button>
+            </span>
+          </h2>
+          <div id="diffCrossGenBanner" class="banner banner-tx" style="margin-bottom:8px;border-radius:6px"></div>
+          <div id="diffSummaryBox" class="muted">点击「仅生成并预览 .config」自动触发编译前预审。</div>
+          <div id="diffViolationsBox" style="margin-top:8px"></div>
+          <div class="confirm-box" style="margin-top:10px">
+            <input id="swapAckWarnCheck" type="checkbox">
+            <span>如存在黄牌告警，我已复核并确认放行（acknowledge_warnings: true）</span>
+          </div>
+          <div class="row-actions">
+            <input id="swapImportIdInput" type="text" class="mono" placeholder="import_id（由上方安全导入自动填入）" style="flex:1">
+            <button id="swapExecBtn" type="button" class="warn" data-write-op="true">执行受控换盘 (/swap)</button>
+          </div>
+          <pre id="swapOut" class="code-box" style="display:none"></pre>
+        </div>
+
+        <div class="card">
+          <h2>
+            <span>历史构建记录与缓存治理</span>
+            <span class="row-actions">
+              <select id="histFilterSelect">
+                <option value="all">全部</option>
+                <option value="succeeded">成功</option>
+                <option value="failed">失败</option>
+              </select>
+              <button id="cleanCacheBtn" type="button" class="danger" data-write-op="true">清理残缺缓存</button>
+            </span>
+          </h2>
+          <div id="cacheStatsBox" class="muted">dl/ 缓存统计：加载中...</div>
+          <div id="historyTableBox" style="margin-top:8px"></div>
+        </div>
+      </div>
+
+      <!-- 卡片 5: OpenWrt KVM 生命周期与 Docker Compose（保留并接入 builder->import 预检定位） -->
+      <div class="grid-2">
+        <div class="card" id="openwrtImportCard">
+          <h2>OpenWrt KVM 导入与生命周期</h2>
+          <div id="openwrtImportOriginBadge" class="badge badge-ok" style="display:none;margin-bottom:8px"></div>
+          <div id="openwrtStatusBox" class="muted">加载中...</div>
+          <div class="row-actions" style="margin-top:10px">
+            <button id="owDeployBtn" type="button" data-write-op="true">Deploy</button>
+            <button id="owStartBtn" type="button" class="ok" data-write-op="true">Start</button>
+            <button id="owStopBtn" type="button" class="danger" data-write-op="true">Stop</button>
+            <button id="owRefreshBtn" type="button" class="secondary">刷新状态</button>
+          </div>
+          <div class="field" style="margin-top:10px">
+            <label for="owSourceInput">手动本地固件路径（.img / .img.gz / .qcow2 / .vmdk）</label>
+            <div class="row-actions">
+              <input id="owSourceInput" type="text" class="mono" placeholder="/tmp/openwrt.img.gz" style="flex:1">
+              <button id="owImportBtn" type="button" data-write-op="true">导入固件</button>
+            </div>
+          </div>
+          <pre id="owActionOut" class="code-box" style="display:none"></pre>
+        </div>
+
+        <div class="card">
+          <h2>Docker Compose 项目列表 (/api/v1/compute/compose)</h2>
+          <div id="composeListBox"></div>
+          <pre id="composeStatusOut" class="code-box" style="display:none"></pre>
+        </div>
+      </div>
     </section>
   </main>
+
+  <!-- 自定义暗色二次确认弹窗（严禁原生 alert/confirm） -->
+  <div id="confirmModalBackdrop" class="modal-backdrop">
+    <div id="confirmModalDialog" class="modal-dialog" role="dialog" aria-modal="true" aria-labelledby="confirmModalTitle">
+      <h3 id="confirmModalTitle">确认操作</h3>
+      <div id="confirmModalBody" class="muted"></div>
+      <label id="confirmModalCheckWrap" class="confirm-box" style="display:none">
+        <input id="confirmModalCheck" type="checkbox">
+        <span id="confirmModalCheckText"></span>
+      </label>
+      <div class="modal-footer">
+        <button id="confirmModalCancelBtn" type="button" class="secondary">取消</button>
+        <button id="confirmModalOkBtn" type="button" class="danger">确认执行</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 一次性内存态 SSH 连接弹窗（用于现网提取与配置备份） -->
+  <div id="sshModalBackdrop" class="modal-backdrop">
+    <div class="modal-dialog amber" role="dialog" aria-modal="true" aria-labelledby="sshModalTitle">
+      <h3 id="sshModalTitle">一次性内存态 SSH 连接</h3>
+      <div class="muted" style="margin-bottom:10px">凭据仅在内存中一次性使用，请求结束后立即清零，绝不写入浏览器存储或服务端日志。</div>
+      <div class="form-grid">
+        <div class="field"><label for="sshHostInput">主机 IP / 域名</label><input id="sshHostInput" type="text" class="mono" placeholder="192.168.x.x"></div>
+        <div class="field"><label for="sshPortInput">端口</label><input id="sshPortInput" type="number" class="mono" value="22" min="1" max="65535"></div>
+        <div class="field"><label for="sshUserInput">用户名</label><input id="sshUserInput" type="text" class="mono" value="root"></div>
+        <div class="field">
+          <label for="sshAuthModeSelect">认证方式</label>
+          <select id="sshAuthModeSelect"><option value="password">password</option><option value="key">key</option></select>
+        </div>
+      </div>
+      <div class="field" style="margin-bottom:8px">
+        <label for="sshSecretInput">密码或私钥内容（提交后立即清空）</label>
+        <input id="sshSecretInput" type="password" autocomplete="off">
+      </div>
+      <div class="field">
+        <label for="sshFpInput">期望主机指纹 expected_host_key_fp（可选，不匹配将直接 403 拒绝且不发送凭据）</label>
+        <input id="sshFpInput" type="text" class="mono" placeholder="SHA256:...">
+      </div>
+      <div class="modal-footer">
+        <button id="sshModalCancelBtn" type="button" class="secondary">取消</button>
+        <button id="sshModalSubmitBtn" type="button">连接并执行</button>
+      </div>
+    </div>
+  </div>
 
   <script>
     (function () {
       "use strict";
 
       const TOKEN_KEY = "homelab_os_bearer_token";
+      const THEME_KEY = "homelab_os_theme";
+      const TAB_ORDER = ["overview", "network", "storage", "compute"];
+
       const appState = {
         safeMode: false,
-        dryRun: false,
+        dryRun: true,
+        adapterMode: "dry-run",
         activeTxId: "",
         inventory: null,
         storageDisks: [],
-        planReady: false
+        planReady: false,
+        lastPveXml: "",
+        bootTarget: "uefi",
+        hostCpuCores: 4,
+        hostRamGiB: 8,
+        wlUserLocked: [],
+        logEntries: [],
+        logSnapshotJobId: "",
+        modalConfirmAction: null,
+        sshAction: "probe"
       };
 
       function el(tag, className, text) {
@@ -405,16 +817,13 @@
       }
 
       function clearNode(node) {
-        while (node.firstChild) {
-          node.removeChild(node.firstChild);
-        }
+        while (node.firstChild) node.removeChild(node.firstChild);
       }
 
-      function showToast(kind, message) {
+      function showToast(kind, msg) {
         const bar = document.getElementById("toastBar");
-        const txt = document.getElementById("toastText");
+        document.getElementById("toastText").textContent = msg;
         bar.className = "toast-bar show " + (kind === "ok" ? "toast-ok" : kind === "warn" ? "toast-warn" : "toast-err");
-        txt.textContent = message;
       }
 
       function hideToast() {
@@ -426,858 +835,1271 @@
       }
 
       function authHeaders(withJSON) {
-        const headers = {};
-        if (withJSON) headers["Content-Type"] = "application/json";
-        const token = getToken();
-        if (token) headers["Authorization"] = "Bearer " + token;
-        return headers;
+        const h = {};
+        if (withJSON) h["Content-Type"] = "application/json";
+        const tok = getToken();
+        if (tok) h["Authorization"] = "Bearer " + tok;
+        return h;
       }
 
       function formatStatusError(status, detail) {
         const suffix = detail ? "：" + detail : "";
-        if (status === 401) return "401 未授权：Bearer Token 缺失或无效，请输入正确 Token" + suffix;
-        if (status === 403) return "403 禁止操作：触发安全门禁（如系统盘保护）" + suffix;
-        if (status === 409) return "409 冲突：并发操作、Blink 忙碌或托管标记损坏" + suffix;
-        if (status === 501) return "501 不可用：宿主机未安装所需可选工具（如 zpool）" + suffix;
-        if (status === 503) return "503 服务受限：当前处于 safe-mode，写操作已拒绝" + suffix;
+        if (status === 401) return "401 未授权：Bearer Token 缺失或无效" + suffix;
+        if (status === 403) return "403 红线拦截" + suffix;
+        if (status === 409) return "409 冲突或需二次确认" + suffix;
+        if (status === 501) return "501 可选工具未安装" + suffix;
+        if (status === 503) return "503 服务不可用（Safe-Mode 或缺 Docker）" + suffix;
         return "HTTP " + status + suffix;
       }
 
-      async function apiRequest(method, url, bodyObj, needAuth) {
-        const opts = { method: method };
-        if (needAuth) {
-          opts.headers = authHeaders(bodyObj !== undefined);
-        } else if (bodyObj !== undefined) {
-          opts.headers = { "Content-Type": "application/json" };
+      async function apiRequest(method, path, body, isWrite) {
+        if (isWrite && appState.safeMode) {
+          return { ok: false, status: 503, error: "当前处于 safe-mode，已拒绝写操作" };
         }
-        if (bodyObj !== undefined) {
-          opts.body = JSON.stringify(bodyObj);
-        }
-        let resp;
+        const opts = { method: method, headers: authHeaders(body !== undefined) };
+        if (body !== undefined) opts.body = JSON.stringify(body);
         try {
-          resp = await fetch(url, opts);
+          const resp = await fetch(path, opts);
+          const text = await resp.text();
+          let data = null;
+          try { data = text ? JSON.parse(text) : null; } catch (_) { data = text; }
+          if (!resp.ok) {
+            const detail = data && typeof data === "object" && data.error ? data.error : text;
+            const msg = formatStatusError(resp.status, detail);
+            if (resp.status === 401) document.getElementById("tokenInput").focus();
+            return { ok: false, status: resp.status, error: msg, data: data };
+          }
+          return { ok: true, status: resp.status, data: data };
         } catch (err) {
-          return { ok: false, status: 0, error: "网络请求失败: " + (err && err.message ? err.message : String(err)) };
+          return { ok: false, status: 0, error: "网络请求失败：" + err.message };
         }
-
-        const rawText = await resp.text();
-        let data = null;
-        if (rawText) {
-          try {
-            data = JSON.parse(rawText);
-          } catch (_) {
-            data = rawText;
-          }
-        }
-
-        if (!resp.ok) {
-          const detail = data && typeof data === "object" && data.error ? data.error : (typeof data === "string" ? data : "");
-          if (resp.status === 401) {
-            const input = document.getElementById("tokenInput");
-            input.focus();
-          }
-          return { ok: false, status: resp.status, data: data, error: formatStatusError(resp.status, detail) };
-        }
-        return { ok: true, status: resp.status, data: data };
       }
 
-      function syncWriteButtonsState() {
-        const writeBtns = document.querySelectorAll('[data-write-op="true"]');
-        writeBtns.forEach(function (btn) {
-          if (appState.safeMode) {
-            btn.disabled = true;
-          } else if (btn.id === "poolCreateBtn") {
+      async function withButtonLock(btn, fn) {
+        if (!btn) return fn();
+        const prev = btn.disabled;
+        btn.disabled = true;
+        try { return await fn(); } finally {
+          btn.disabled = appState.safeMode && btn.getAttribute("data-write-op") === "true" ? true : prev;
+          syncWriteButtons();
+        }
+      }
+
+      function syncWriteButtons() {
+        document.querySelectorAll('[data-write-op="true"]').forEach(function (btn) {
+          if (btn.id === "poolCreateBtn") {
             updateCreateButtonState();
-          } else {
-            btn.disabled = false;
+            return;
           }
+          btn.disabled = appState.safeMode;
         });
       }
 
+      function applyTheme(theme) {
+        const t = theme === "light" ? "light" : "dark";
+        document.documentElement.setAttribute("data-theme", t);
+        document.getElementById("themeToggleBtn").textContent = t === "light" ? "切换深色" : "切换浅色";
+        try { localStorage.setItem(THEME_KEY, t); } catch (_) {}
+      }
+
+      function switchTab(tabName) {
+        document.querySelectorAll(".tab-btn").forEach(function (b) {
+          b.classList.toggle("active", b.getAttribute("data-tab") === tabName);
+        });
+        document.querySelectorAll(".tab-panel").forEach(function (p) {
+          p.classList.toggle("active", p.id === "tab-" + tabName);
+        });
+      }
+
+      // 自定义暗色二次确认弹窗
+      function openConfirmModal(opts) {
+        const backdrop = document.getElementById("confirmModalBackdrop");
+        const dlg = document.getElementById("confirmModalDialog");
+        const titleEl = document.getElementById("confirmModalTitle");
+        const bodyEl = document.getElementById("confirmModalBody");
+        const checkWrap = document.getElementById("confirmModalCheckWrap");
+        const checkInput = document.getElementById("confirmModalCheck");
+        const checkText = document.getElementById("confirmModalCheckText");
+        const okBtn = document.getElementById("confirmModalOkBtn");
+        const cancelBtn = document.getElementById("confirmModalCancelBtn");
+
+        dlg.className = "modal-dialog " + (opts.variant === "red" ? "red" : opts.variant === "amber" ? "amber" : "");
+        titleEl.textContent = opts.title || "确认操作";
+        clearNode(bodyEl);
+        (opts.lines || []).forEach(function (line) {
+          bodyEl.appendChild(el("div", line.mono ? "mono" : "", line.text || line));
+        });
+
+        if (opts.requireCheckbox) {
+          checkWrap.style.display = "flex";
+          checkInput.checked = false;
+          checkText.textContent = opts.checkboxLabel || "我已确认上述风险";
+          okBtn.disabled = true;
+        } else {
+          checkWrap.style.display = "none";
+          okBtn.disabled = false;
+        }
+        okBtn.textContent = opts.okText || "确认执行";
+        okBtn.className = opts.variant === "red" ? "danger" : opts.variant === "amber" ? "warn" : "";
+        appState.modalConfirmAction = opts.onConfirm || null;
+        backdrop.classList.add("open");
+        cancelBtn.focus();
+      }
+
+      function closeAllModals() {
+        document.getElementById("confirmModalBackdrop").classList.remove("open");
+        document.getElementById("sshModalBackdrop").classList.remove("open");
+        document.getElementById("sshSecretInput").value = "";
+        appState.modalConfirmAction = null;
+      }
+
+      async function copyText(text, label) {
+        try {
+          await navigator.clipboard.writeText(text);
+          showToast("ok", "已复制" + (label || "内容"));
+        } catch (_) {
+          showToast("warn", "浏览器未授权剪贴板写入");
+        }
+      }
+
+      // --- Tab 1: Healthz, HealthProbe & State ---
+      async function loadHealthz() {
+        const r = await apiRequest("GET", "/healthz");
+        if (!r.ok || !r.data) return;
+        const d = r.data;
+        appState.safeMode = Boolean(d.safe_mode);
+        appState.dryRun = Boolean(d.dry_run);
+        document.getElementById("badgeStatus").textContent = "status: " + (d.status || "-");
+        document.getElementById("badgeRev").textContent = "rev: " + (d.revision !== undefined ? d.revision : "-");
+        document.getElementById("badgeTx").textContent = "tx: " + (d.tx_state || "IDLE");
+        document.getElementById("badgeDryRun").style.display = appState.dryRun ? "inline-flex" : "none";
+        document.getElementById("badgeSafeMode").style.display = appState.safeMode ? "inline-flex" : "none";
+        document.getElementById("safeModeBanner").className = appState.safeMode ? "banner banner-safe show" : "banner banner-safe";
+        syncWriteButtons();
+      }
+
+      async function loadHealthProbe() {
+        const sumEl = document.getElementById("healthProbeSummary");
+        const box = document.getElementById("healthProbeDetails");
+        const evBox = document.getElementById("lastTxEventBox");
+        const modeBadge = document.getElementById("badgeAdapterMode");
+        clearNode(box);
+        clearNode(evBox);
+
+        const r = await apiRequest("GET", "/api/v1/health/probe");
+        if (!r.ok || !r.data) {
+          sumEl.textContent = "加载健康探测失败：" + (r.error || "-");
+          return;
+        }
+        const d = r.data;
+        const mode = d.adapter_mode || "dry-run";
+        appState.adapterMode = mode;
+        modeBadge.textContent = "mode: " + mode.toUpperCase();
+        modeBadge.className = "badge mono " + (mode === "real" ? "badge-real" : "badge-info");
+
+        const cc = d.commit_confirm || {};
+        const sd = d.storage_disks || {};
+        const mg = d.management_guard || {};
+        document.getElementById("kpiMode").textContent = mode.toUpperCase();
+        document.getElementById("kpiTxState").textContent = cc.tx_state || "IDLE";
+        document.getElementById("kpiDisks").textContent = (sd.disk_count || 0) + " / OS=" + (sd.os_disk_count || 0);
+        document.getElementById("kpiMgmt").textContent = (mg.protected_pcis && mg.protected_pcis.length) ? mg.protected_pcis.join(", ") : "Fail-Closed";
+
+        sumEl.textContent = "总体状态: " + (d.status || "-") + " | 执行模式: " + mode;
+        const tbl = el("table");
+        const tbody = el("tbody");
+        [
+          ["OpenWrt / libvirt", (d.libvirt_openwrt && (d.libvirt_openwrt.vm_state || d.libvirt_openwrt.error)) || "-"],
+          ["核心网桥 br-lan", (d.network_bridge && (d.network_bridge.status + (d.network_bridge.error ? " - " + d.network_bridge.error : ""))) || "-"],
+          ["受保护管理网口", ((mg.protected_ifaces || []).join(", ") || "未探测到")],
+          ["受保护管理 PCIe", ((mg.protected_pcis || []).join(", ") || "未探测到（fail-closed）")]
+        ].forEach(function (pair) {
+          const tr = el("tr");
+          tr.appendChild(el("th", "", pair[0]));
+          tr.appendChild(el("td", "mono", pair[1]));
+          tbody.appendChild(tr);
+        });
+        tbl.appendChild(tbody);
+        box.appendChild(tbl);
+
+        if (cc.last_tx_event) {
+          const ev = cc.last_tx_event;
+          evBox.appendChild(el("div", "mono", "tx_id: " + (ev.tx_id || "-") + " | outcome: " + (ev.outcome || "-")));
+          evBox.appendChild(el("div", "muted", "原因: " + (ev.reason || "-") + " | 时间: " + (ev.timestamp || "-")));
+        } else {
+          evBox.appendChild(el("div", "empty", "暂无历史提交/回滚记录"));
+        }
+      }
+
+      async function loadState() {
+        const sumEl = document.getElementById("stateSummary");
+        const portsBox = document.getElementById("statePortsBox");
+        clearNode(portsBox);
+        const r = await apiRequest("GET", "/api/v1/state");
+        if (!r.ok || !r.data) {
+          sumEl.textContent = "加载状态失败：" + (r.error || "-");
+          return;
+        }
+        const d = r.data;
+        const st = d.state || {};
+        sumEl.textContent = "模式: " + (st.mode || "-") + " | Revision: " + (st.revision || "-") + " | 更新时间: " + (st.updated_at || "-");
+
+        const txBanner = document.getElementById("activeTxBanner");
+        if (d.tx_state === "PENDING_CONFIRM" || (d.active_tx && d.active_tx.tx_id)) {
+          appState.activeTxId = (d.active_tx && d.active_tx.tx_id) || "";
+          document.getElementById("activeTxText").textContent = "待确认事务 PENDING_CONFIRM | tx_id=" + appState.activeTxId + " | 截止: " + ((d.active_tx && d.active_tx.confirm_deadline) || "-");
+          txBanner.className = "banner banner-tx show";
+        } else {
+          appState.activeTxId = "";
+          txBanner.className = "banner banner-tx";
+        }
+
+        const ports = (st.network && st.network.ports) || [];
+        if (ports.length === 0) {
+          portsBox.appendChild(el("div", "empty", "当前未配置物理网口"));
+          return;
+        }
+        const tbl = el("table");
+        const thead = el("thead");
+        const hr = el("tr");
+        ["网卡", "MAC", "PCIe BDF", "角色"].forEach(function (h) { hr.appendChild(el("th", "", h)); });
+        thead.appendChild(hr);
+        tbl.appendChild(thead);
+        const tbody = el("tbody");
+        ports.forEach(function (p) {
+          const tr = el("tr");
+          tr.appendChild(el("td", "mono", p.name || "-"));
+          tr.appendChild(el("td", "mono", p.mac || "-"));
+          tr.appendChild(el("td", "mono", p.pci_addr || "-"));
+          tr.appendChild(el("td", "", p.role || "-"));
+          tbody.appendChild(tr);
+        });
+        tbl.appendChild(tbody);
+        portsBox.appendChild(tbl);
+      }
+
+      async function loadOrchestrator() {
+        const sumEl = document.getElementById("orchSummary");
+        const box = document.getElementById("orchStepsBox");
+        clearNode(box);
+        const r = await apiRequest("GET", "/api/v1/compute/orchestrator/status");
+        if (!r.ok || !r.data) {
+          sumEl.textContent = "启动编排：" + (r.error || "-");
+          return;
+        }
+        const d = r.data;
+        sumEl.textContent = "启动编排阶段: " + (d.phase || "IDLE") + (d.degraded ? "（降级告警）" : "");
+      }
+
+      // --- Tab 2: Hardware, Network & Blink ---
+      async function loadInventory() {
+        const iommuSum = document.getElementById("iommuSummary");
+        const nicsBox = document.getElementById("hwNicsBox");
+        const iommuBox = document.getElementById("hwIommuBox");
+        const blinkBox = document.getElementById("blinkNicsBox");
+        clearNode(nicsBox); clearNode(iommuBox); clearNode(blinkBox);
+
+        const r = await apiRequest("GET", "/api/v1/hardware/inventory");
+        if (!r.ok || !r.data) {
+          iommuSum.textContent = "硬件探测失败：" + (r.error || "-");
+          return;
+        }
+        appState.inventory = r.data;
+        const nics = r.data.nics || [];
+        const groups = r.data.iommu_groups || [];
+        iommuSum.textContent = "IOMMU: " + (r.data.iommu_enabled ? "已启用 (" + groups.length + " 组)" : "未启用或模拟环境");
+
+        if (nics.length === 0) {
+          nicsBox.appendChild(el("div", "empty", "未探测到物理网卡"));
+          blinkBox.appendChild(el("div", "empty", "暂无可闪烁网卡"));
+          return;
+        }
+
+        const tbl = el("table");
+        const hr = el("tr");
+        ["网卡", "MAC", "PCIe BDF", "驱动", "状态", "操作"].forEach(function (h) { hr.appendChild(el("th", "", h)); });
+        const thead = el("thead"); thead.appendChild(hr); tbl.appendChild(thead);
+        const tbody = el("tbody");
+        nics.forEach(function (n) {
+          const tr = el("tr");
+          tr.appendChild(el("td", "mono", n.name || "-"));
+          tr.appendChild(el("td", "mono", n.mac || "-"));
+          tr.appendChild(el("td", "mono", n.pci_addr || "-"));
+          tr.appendChild(el("td", "mono", n.driver || "-"));
+          tr.appendChild(el("td", "", n.operstate || "-"));
+          const actTd = el("td");
+          if (n.pci_addr) {
+            const cpBtn = el("button", "secondary", "复制 BDF");
+            cpBtn.type = "button";
+            cpBtn.addEventListener("click", function () { copyText(n.pci_addr, "PCI BDF"); });
+            actTd.appendChild(cpBtn);
+          }
+          tr.appendChild(actTd);
+          tbody.appendChild(tr);
+
+          // Blink row
+          const bRow = el("div", "check-row");
+          bRow.appendChild(el("span", "mono", n.name + " (" + (n.pci_addr || "no-pci") + ")"));
+          const secInput = el("input");
+          secInput.type = "number"; secInput.min = "1"; secInput.max = "30"; secInput.value = "10"; secInput.style.width = "64px";
+          const bBtn = el("button", "secondary", "闪烁定位");
+          bBtn.type = "button"; bBtn.setAttribute("data-write-op", "true");
+          bBtn.addEventListener("click", function () {
+            withButtonLock(bBtn, async function () {
+              const sec = Math.max(1, Math.min(30, parseInt(secInput.value, 10) || 10));
+              const br = await apiRequest("POST", "/api/v1/network/blink", { iface: n.name, duration_sec: sec }, true);
+              if (!br.ok) { showToast("err", br.error); return; }
+              showToast("ok", "已触发 " + n.name + " 闪烁 " + sec + " 秒");
+            });
+          });
+          bRow.appendChild(secInput);
+          bRow.appendChild(bBtn);
+          blinkBox.appendChild(bRow);
+        });
+        tbl.appendChild(tbody);
+        nicsBox.appendChild(tbl);
+      }
+
+      async function loadNetworkPreview() {
+        const sumEl = document.getElementById("netPreviewSummary");
+        const box = document.getElementById("netFilesBox");
+        clearNode(box);
+        const r = await apiRequest("GET", "/api/v1/network/preview");
+        if (!r.ok || !r.data) {
+          sumEl.textContent = "预览失败：" + (r.error || "-");
+          return;
+        }
+        const d = r.data;
+        sumEl.textContent = "目录: " + (d.network_dir || "/etc/systemd/network") + " | 新增: " + ((d.create || []).length) + " | 更新: " + ((d.update || []).length) + " | 删除: " + ((d.delete || []).length);
+        (d.files || []).forEach(function (f) {
+          const det = el("details");
+          det.appendChild(el("summary", "mono", f.name));
+          det.appendChild(el("pre", "code-box", f.content || ""));
+          box.appendChild(det);
+        });
+      }
+
+      // --- Tab 3: Storage & PVE Migration ---
       function updateCreateButtonState() {
         const btn = document.getElementById("poolCreateBtn");
         const checked = document.getElementById("poolConfirmCheck").checked;
         btn.disabled = appState.safeMode || !appState.planReady || !checked;
       }
 
-      async function withButtonLock(btn, fn) {
-        if (!btn || btn.disabled) return;
-        btn.disabled = true;
-        try {
-          await fn();
-        } finally {
-          if (appState.safeMode && btn.getAttribute("data-write-op") === "true") {
-            btn.disabled = true;
-          } else if (btn.id === "poolCreateBtn") {
-            updateCreateButtonState();
-          } else {
-            btn.disabled = false;
-          }
-        }
-      }
-
-      function renderTable(headers, rows, emptyText) {
-        if (!rows || rows.length === 0) {
-          return el("div", "empty", emptyText || "暂无数据");
-        }
-        const table = el("table");
-        const thead = el("thead");
-        const trHead = el("tr");
-        headers.forEach(function (h) {
-          trHead.appendChild(el("th", "", h));
-        });
-        thead.appendChild(trHead);
-        table.appendChild(thead);
-
-        const tbody = el("tbody");
-        rows.forEach(function (cells) {
-          const tr = el("tr");
-          cells.forEach(function (cell) {
-            const td = el("td");
-            if (cell instanceof Node) {
-              td.appendChild(cell);
-            } else {
-              td.textContent = cell === undefined || cell === null || cell === "" ? "-" : String(cell);
-            }
-            tr.appendChild(td);
-          });
-          tbody.appendChild(tr);
-        });
-        table.appendChild(tbody);
-        return table;
-      }
-
-      function updateActiveTxBanner(txState, activeTx) {
-        const banner = document.getElementById("activeTxBanner");
-        const txt = document.getElementById("activeTxText");
-        const hasPending = txState === "PENDING_CONFIRM" || (activeTx && activeTx.tx_id);
-        if (hasPending && activeTx && activeTx.tx_id) {
-          appState.activeTxId = activeTx.tx_id;
-          txt.textContent = "活跃事务 PENDING_CONFIRM | tx_id: " + activeTx.tx_id + " | 截止时间: " + (activeTx.confirm_deadline || "-");
-          banner.classList.add("show");
-        } else if (txState === "PENDING_CONFIRM") {
-          appState.activeTxId = "";
-          txt.textContent = "检测到活跃事务（PENDING_CONFIRM），请刷新状态或通过控制面确认/回滚。";
-          banner.classList.add("show");
-        } else {
-          appState.activeTxId = "";
-          banner.classList.remove("show");
-        }
-      }
-
-      async function loadHealthz() {
-        const res = await apiRequest("GET", "/healthz", undefined, false);
-        if (!res.ok) {
-          showToast("err", "读取 /healthz 失败：" + res.error);
-          return null;
-        }
-        const hz = res.data || {};
-        appState.safeMode = Boolean(hz.safe_mode);
-        appState.dryRun = Boolean(hz.dry_run);
-
-        const bStatus = document.getElementById("badgeStatus");
-        bStatus.textContent = "status: " + (hz.status || "-");
-        bStatus.className = "badge " + (hz.safe_mode ? "badge-err" : "badge-ok");
-
-        document.getElementById("badgeRev").textContent = "rev: " + (hz.revision !== undefined ? hz.revision : "-");
-        const bTx = document.getElementById("badgeTx");
-        bTx.textContent = "tx: " + (hz.tx_state || "-");
-        bTx.className = "badge " + (hz.tx_state === "PENDING_CONFIRM" ? "badge-warn" : "badge-info");
-
-        document.getElementById("badgeDryRun").style.display = appState.dryRun ? "inline-block" : "none";
-        document.getElementById("badgeSafeMode").style.display = appState.safeMode ? "inline-block" : "none";
-
-        const safeBanner = document.getElementById("safeModeBanner");
-        if (appState.safeMode) {
-          document.getElementById("safeModeText").textContent =
-            "当前处于 SAFE-MODE（写操作已全部禁用）" + (hz.safe_mode_reason ? "：" + hz.safe_mode_reason : "");
-          safeBanner.classList.add("show");
-        } else {
-          safeBanner.classList.remove("show");
-        }
-
-        syncWriteButtonsState();
-        updateActiveTxBanner(hz.tx_state, null);
-        return hz;
-      }
-
-      async function loadState() {
-        const res = await apiRequest("GET", "/api/v1/state", undefined, true);
-        const summary = document.getElementById("stateSummary");
-        const box = document.getElementById("statePortsBox");
-        clearNode(box);
-        if (!res.ok) {
-          summary.textContent = res.error;
-          return res;
-        }
-        const payload = res.data || {};
-        const st = payload.state || {};
-        summary.textContent = "mode: " + (st.mode || "-") + " | revision: " + (st.revision || "-") + " | updated_at: " + (st.updated_at || "-");
-
-        updateActiveTxBanner(payload.tx_state, payload.active_tx);
-
-        const ports = (st.network && Array.isArray(st.network.ports)) ? st.network.ports : [];
-        const rows = ports.map(function (p) {
-          return [p.name, p.mac, p.pci_addr || "-", p.role];
-        });
-        box.appendChild(renderTable(["端口", "MAC", "PCIe 地址", "角色"], rows, "当前未声明物理网口"));
-        return res;
-      }
-
-      async function loadOrchestrator() {
-        const res = await apiRequest("GET", "/api/v1/compute/orchestrator/status", undefined, true);
-        const summary = document.getElementById("orchSummary");
-        const box = document.getElementById("orchStepsBox");
-        clearNode(box);
-        if (!res.ok) {
-          summary.textContent = res.error;
-          return res;
-        }
-        const data = res.data || {};
-        summary.textContent = "阶段: " + (data.phase || "-") + " | degraded: " + String(Boolean(data.degraded)) + (data.warning ? " | 告警: " + data.warning : "");
-        const steps = Array.isArray(data.steps) ? data.steps : [];
-        const rows = steps.map(function (s) {
-          return [s.name, s.status, s.detail || "-"];
-        });
-        box.appendChild(renderTable(["步骤", "状态", "详情"], rows, "尚未执行启动编排步骤"));
-        return res;
-      }
-
-      function renderBlinkTable(nics) {
-        const box = document.getElementById("blinkNicsBox");
-        clearNode(box);
-        if (!nics || nics.length === 0) {
-          box.appendChild(el("div", "empty", "当前未探测到物理网卡（dry-run 或无 /sys/class/net 环境）"));
-          return;
-        }
-        const rows = nics.map(function (nic) {
-          const wrap = el("div", "row-actions");
-          const durInput = el("input");
-          durInput.type = "number";
-          durInput.min = "1";
-          durInput.max = "30";
-          durInput.value = "10";
-          durInput.style.width = "70px";
-
-          const btn = el("button", "", "闪烁定位");
-          btn.type = "button";
-          btn.setAttribute("data-write-op", "true");
-          btn.disabled = appState.safeMode;
-          btn.addEventListener("click", function () {
-            const sec = parseInt(durInput.value, 10);
-            if (isNaN(sec) || sec < 1 || sec > 30) {
-              showToast("warn", "闪烁时长必须在 1..30 秒之间");
-              return;
-            }
-            withButtonLock(btn, async function () {
-              const r = await apiRequest("POST", "/api/v1/network/blink", { iface: nic.name, duration_sec: sec }, true);
-              if (!r.ok) {
-                if (r.status === 409) {
-                  showToast("warn", "该网口正在闪烁中：" + nic.name);
-                } else {
-                  showToast("err", r.error);
-                }
-                return;
-              }
-              showToast("ok", "已触发网口 " + nic.name + " 闪烁定位（" + sec + " 秒）");
-            });
-          });
-          wrap.appendChild(durInput);
-          wrap.appendChild(el("span", "muted", "秒"));
-          wrap.appendChild(btn);
-          return [nic.name, nic.mac || "-", nic.pci_addr || "-", nic.operstate || "-", wrap];
-        });
-        box.appendChild(renderTable(["网卡", "MAC", "PCIe", "状态", "Blink 定位"], rows, "无可用网卡"));
-      }
-
-      async function loadHardware() {
-        const res = await apiRequest("GET", "/api/v1/hardware/inventory", undefined, true);
-        const iommuSummary = document.getElementById("iommuSummary");
-        const nicsBox = document.getElementById("hwNicsBox");
-        const iommuBox = document.getElementById("hwIommuBox");
-        const disksBox = document.getElementById("hwDisksBox");
-        clearNode(nicsBox);
-        clearNode(iommuBox);
-        clearNode(disksBox);
-
-        if (!res.ok) {
-          iommuSummary.textContent = res.error;
-          renderBlinkTable([]);
-          return res;
-        }
-
-        const inv = res.data || {};
-        appState.inventory = inv;
-        const nics = Array.isArray(inv.nics) ? inv.nics : [];
-        const groups = Array.isArray(inv.iommu_groups) ? inv.iommu_groups : [];
-        const disks = Array.isArray(inv.disks) ? inv.disks : [];
-
-        iommuSummary.textContent = "IOMMU 启用: " + (inv.iommu_enabled ? "是" : "否") + " | 分组数: " + groups.length + " | 网卡数: " + nics.length + " | 磁盘数: " + disks.length;
-
-        nicsBox.appendChild(el("h3", "muted", "物理网卡"));
-        nicsBox.appendChild(renderTable(
-          ["名称", "MAC", "PCIe 地址", "驱动", "速率 (Mbps)", "链路状态"],
-          nics.map(function (n) { return [n.name, n.mac, n.pci_addr || "-", n.driver || "-", n.speed_mbps || 0, n.operstate || "-"]; }),
-          "未探测到物理网卡"
-        ));
-
-        iommuBox.appendChild(el("h3", "muted", "IOMMU 分组摘要"));
-        iommuBox.appendChild(renderTable(
-          ["分组 ID", "设备数", "PCIe 设备列表"],
-          groups.map(function (g) {
-            const devs = Array.isArray(g.devices) ? g.devices.map(function (d) { return d.pci_addr + (d.driver ? "(" + d.driver + ")" : ""); }).join(", ") : "-";
-            return [g.id, Array.isArray(g.devices) ? g.devices.length : 0, devs];
-          }),
-          "IOMMU 未启用或无分组信息"
-        ));
-
-        disksBox.appendChild(el("h3", "muted", "块设备清单"));
-        disksBox.appendChild(renderTable(
-          ["名称", "路径", "容量", "型号", "总线", "系统盘"],
-          disks.map(function (d) { return [d.name, d.path, d.size || "-", d.model || "-", d.tran || "-", d.is_os_disk ? "是 (受保护)" : "否"]; }),
-          "未探测到块设备"
-        ));
-
-        renderBlinkTable(nics);
-        return res;
-      }
-
-      async function loadNetworkPreview() {
-        const res = await apiRequest("GET", "/api/v1/network/preview", undefined, true);
-        const summary = document.getElementById("netPreviewSummary");
-        const box = document.getElementById("netFilesBox");
-        clearNode(box);
-        if (!res.ok) {
-          summary.textContent = res.error;
-          return res;
-        }
-        const p = res.data || {};
-        const createList = Array.isArray(p.create) ? p.create : [];
-        const updateList = Array.isArray(p.update) ? p.update : [];
-        const deleteList = Array.isArray(p.delete) ? p.delete : [];
-        const cmds = Array.isArray(p.commands) ? p.commands : [];
-        const files = Array.isArray(p.files) ? p.files : [];
-
-        summary.textContent =
-          "目录: " + (p.network_dir || "-") +
-          " | 新增: " + createList.length +
-          " | 更新: " + updateList.length +
-          " | 删除: " + deleteList.length +
-          " | 拟执行命令: " + (cmds.join("; ") || "-");
-
-        if (files.length === 0) {
-          box.appendChild(el("div", "empty", "无待生成的 50-homelab-* 托管网络文件"));
-          return res;
-        }
-        files.forEach(function (f) {
-          const det = el("details");
-          const sum = el("summary", "", f.name);
-          const pre = el("pre", "", f.content || "");
-          det.appendChild(sum);
-          det.appendChild(pre);
-          box.appendChild(det);
-        });
-        return res;
-      }
-
-      async function loadOpenWrtStatus() {
-        const res = await apiRequest("GET", "/api/v1/compute/openwrt/status", undefined, true);
-        const box = document.getElementById("openwrtStatusBox");
-        if (!res.ok) {
-          box.textContent = res.error;
-          return res;
-        }
-        const st = res.data || {};
-        box.textContent =
-          "VM 名称: " + (st.name || "-") +
-          " | 状态: " + (st.state || "-") +
-          " | Domain XML: " + (st.domain_xml_path || "-") +
-          (st.dry_run ? " (dry-run)" : "");
-        return res;
-      }
-
-      async function loadComposeList() {
-        const res = await apiRequest("GET", "/api/v1/compute/compose", undefined, true);
-        const box = document.getElementById("composeListBox");
-        clearNode(box);
-        if (!res.ok) {
-          box.appendChild(el("div", "empty", res.error));
-          return res;
-        }
-        const projects = res.data && Array.isArray(res.data.projects) ? res.data.projects : [];
-        if (projects.length === 0) {
-          box.appendChild(el("div", "empty", "暂无受管 Docker Compose 项目"));
-          return res;
-        }
-        const rows = projects.map(function (proj) {
-          const btn = el("button", "secondary", "查看状态");
-          btn.type = "button";
-          btn.addEventListener("click", function () {
-            withButtonLock(btn, async function () {
-              const r = await apiRequest("GET", "/api/v1/compute/compose/" + encodeURIComponent(proj) + "/status", undefined, true);
-              const out = document.getElementById("composeStatusOut");
-              out.style.display = "block";
-              if (!r.ok) {
-                out.textContent = r.error;
-                showToast("err", r.error);
-                return;
-              }
-              out.textContent = JSON.stringify(r.data, null, 2);
-            });
-          });
-          return [proj, btn];
-        });
-        box.appendChild(renderTable(["项目名", "操作"], rows, "无项目"));
-        return res;
-      }
-
-      async function loadStorageDisks() {
-        const res = await apiRequest("GET", "/api/v1/storage/disks", undefined, true);
-        const box = document.getElementById("storageDisksBox");
-        const checksBox = document.getElementById("poolDiskChecks");
-        clearNode(box);
-        clearNode(checksBox);
-
-        if (!res.ok) {
-          box.appendChild(el("div", "empty", res.error));
-          return res;
-        }
-        const disks = res.data && Array.isArray(res.data.disks) ? res.data.disks : [];
-        appState.storageDisks = disks;
-
-        const rows = disks.map(function (d) {
-          const badge = d.is_os_disk
-            ? el("span", "badge badge-err", "系统盘（不可入池）")
-            : el("span", "badge badge-ok", "可入池数据盘");
-          return [d.path || d.name, d.size || "-", d.model || "-", badge, d.reason || "-"];
-        });
-        box.appendChild(renderTable(["设备路径", "容量", "型号", "隔离状态", "说明"], rows, "未探测到磁盘（dry-run 模拟环境为空）"));
-
-        if (disks.length === 0) {
-          checksBox.appendChild(el("div", "empty", "暂无可勾选磁盘"));
-        } else {
-          disks.forEach(function (d) {
-            const label = el("label", "check-row");
-            const cb = el("input");
-            cb.type = "checkbox";
-            cb.value = d.path || ("/dev/" + d.name);
-            cb.disabled = Boolean(d.is_os_disk) || !d.eligible;
-            cb.addEventListener("change", function () {
-              appState.planReady = false;
-              updateCreateButtonState();
-            });
-            label.appendChild(cb);
-            label.appendChild(el("span", "", (d.path || d.name) + " (" + (d.size || "-") + ")"));
-            if (d.is_os_disk) {
-              label.appendChild(el("span", "badge badge-err", "系统盘禁用"));
-            }
-            checksBox.appendChild(label);
-          });
-        }
-        return res;
-      }
-
-      async function loadStoragePools() {
-        const res = await apiRequest("GET", "/api/v1/storage/pools", undefined, true);
-        const hint = document.getElementById("zfsAvailHint");
-        const box = document.getElementById("storagePoolsBox");
-        clearNode(box);
-
-        if (!res.ok) {
-          hint.textContent = res.error;
-          return res;
-        }
-        const data = res.data || {};
-        if (data.zfs_available === false) {
-          hint.textContent = "提示：宿主机未检测到 zpool 工具，ZFS 创建/销毁操作将返回 501 Not Implemented。";
-        } else {
-          hint.textContent = "ZFS 工具状态：可用（或 dry-run 模拟）";
-        }
-
-        const configured = Array.isArray(data.configured_pools) ? data.configured_pools : [];
-        const active = Array.isArray(data.active_pools) ? data.active_pools : [];
-
-        const merged = [];
-        const seen = {};
-        active.forEach(function (p) {
-          seen[p.name] = true;
-          merged.push({ name: p.name, type: p.type || "zfs", mountpoint: p.mountpoint || "-", health: p.health || "-", source: "运行中" });
-        });
-        configured.forEach(function (p) {
-          if (!seen[p.name]) {
-            merged.push({ name: p.name, type: p.type || "zfs", mountpoint: p.mountpoint || "-", health: "已声明", source: "state.yaml" });
-          }
-        });
-
-        const rows = merged.map(function (p) {
-          const btn = el("button", "danger", "Destroy");
-          btn.type = "button";
-          btn.setAttribute("data-write-op", "true");
-          btn.disabled = appState.safeMode;
-          btn.addEventListener("click", function () {
-            if (!window.confirm("高危确认：确定销毁存储池 " + p.name + "（类型 " + p.type + "）吗？")) {
-              return;
-            }
-            withButtonLock(btn, async function () {
-              const r = await apiRequest(
-                "POST",
-                "/api/v1/storage/pools/" + encodeURIComponent(p.name) + "/destroy",
-                { type: p.type, confirm: true },
-                true
-              );
-              if (!r.ok) {
-                showToast("err", r.error);
-                return;
-              }
-              showToast("ok", "存储池 " + p.name + " 已执行销毁");
-              await loadStoragePools();
-            });
-          });
-          return [p.name, p.type, p.mountpoint, p.health, p.source, btn];
-        });
-        box.appendChild(renderTable(["名称", "类型", "挂载点", "状态", "来源", "操作"], rows, "暂无存储池"));
-        return res;
-      }
-
-      async function loadSharesPreview() {
-        const res = await apiRequest("GET", "/api/v1/storage/shares/preview", undefined, true);
-        const box = document.getElementById("sharesPreviewBox");
-        clearNode(box);
-        if (!res.ok) {
-          box.appendChild(el("div", "empty", res.error));
-          return res;
-        }
-        const p = res.data || {};
-        box.appendChild(el("div", "muted", "SMB 路径: " + (p.smb_conf_path || "-") + " | NFS 路径: " + (p.nfs_exports_path || "-")));
-        const smbPre = el("pre", "", p.smb_content || "# 当前无待写入的 SMB 托管块");
-        const nfsPre = el("pre", "", p.nfs_content || "# 当前无待写入的 NFS 共享条目");
-        box.appendChild(el("div", "muted", "smb.conf 托管片段预览："));
-        box.appendChild(smbPre);
-        box.appendChild(el("div", "muted", "50-homelab.exports 预览："));
-        box.appendChild(nfsPre);
-        return res;
-      }
-
-      function collectPoolRequest(withConfirm) {
-        const name = document.getElementById("poolNameInput").value.trim();
-        const type = document.getElementById("poolTypeSelect").value;
-        const layout = type === "zfs" ? document.getElementById("poolLayoutSelect").value : "";
-        const mountpoint = document.getElementById("poolMountInput").value.trim();
+      function collectPoolRequest(confirm) {
         const disks = [];
-        document.querySelectorAll("#poolDiskChecks input[type='checkbox']:checked").forEach(function (cb) {
+        document.querySelectorAll('#poolDiskChecks input[type="checkbox"]:checked').forEach(function (cb) {
           disks.push(cb.value);
         });
-        const req = { name: name, type: type, disks: disks };
-        if (layout) req.layout = layout;
-        if (mountpoint) req.mountpoint = mountpoint;
-        if (withConfirm) req.confirm = true;
+        const type = document.getElementById("poolTypeSelect").value;
+        const req = {
+          name: document.getElementById("poolNameInput").value.trim(),
+          type: type,
+          mountpoint: document.getElementById("poolMountInput").value.trim(),
+          disks: disks,
+          confirm: Boolean(confirm)
+        };
+        if (type === "zfs") req.layout = document.getElementById("poolLayoutSelect").value;
         return req;
       }
 
-      async function refreshAll() {
-        const hz = await loadHealthz();
-        if (!hz) return;
-        const stRes = await loadState();
-        if (stRes && stRes.status === 401) {
-          showToast("err", stRes.error);
+      async function loadStorageDisks() {
+        const box = document.getElementById("storageDisksBox");
+        const checks = document.getElementById("poolDiskChecks");
+        clearNode(box); clearNode(checks);
+        const r = await apiRequest("GET", "/api/v1/storage/disks");
+        if (!r.ok || !r.data) {
+          box.appendChild(el("div", "empty", "加载磁盘失败：" + (r.error || "-")));
           return;
         }
-        await Promise.all([
-          loadOrchestrator(),
-          loadHardware(),
-          loadNetworkPreview(),
-          loadOpenWrtStatus(),
-          loadComposeList(),
-          loadHealthProbe(),
-          loadStorageDisks(),
-          loadStoragePools(),
-          loadSharesPreview()
-        ]);
+        const disks = r.data.disks || [];
+        appState.storageDisks = disks;
+        if (disks.length === 0) {
+          box.appendChild(el("div", "empty", "未探测到物理磁盘"));
+          return;
+        }
+        const tbl = el("table");
+        const hr = el("tr");
+        ["设备", "型号", "容量", "安全门禁"].forEach(function (h) { hr.appendChild(el("th", "", h)); });
+        const thead = el("thead"); thead.appendChild(hr); tbl.appendChild(thead);
+        const tbody = el("tbody");
+        disks.forEach(function (d) {
+          const tr = el("tr");
+          tr.appendChild(el("td", "mono", d.path || d.name || "-"));
+          tr.appendChild(el("td", "", d.model || "-"));
+          tr.appendChild(el("td", "mono", d.size || "-"));
+          const tdB = el("td");
+          tdB.appendChild(el("span", "badge " + (d.is_os_disk ? "badge-err" : "badge-ok"), d.is_os_disk ? "OS 盘保护（不可入池）" : "可建池数据盘"));
+          tr.appendChild(tdB);
+          tbody.appendChild(tr);
+
+          const row = el("label", "check-row");
+          const cb = el("input");
+          cb.type = "checkbox"; cb.value = d.path || ("/dev/" + d.name); cb.disabled = Boolean(d.is_os_disk);
+          cb.addEventListener("change", function () { appState.planReady = false; updateCreateButtonState(); });
+          row.appendChild(cb);
+          row.appendChild(el("span", "mono", (d.path || d.name) + (d.is_os_disk ? " [OS 保护]" : "")));
+          checks.appendChild(row);
+        });
+        tbl.appendChild(tbody);
+        box.appendChild(tbl);
       }
 
-      async function loadHealthProbe() {
-        const sumEl = document.getElementById("healthProbeSummary");
-        const box = document.getElementById("healthProbeDetails");
-        const modeBadge = document.getElementById("badgeAdapterMode");
+      async function loadStoragePools() {
+        const hint = document.getElementById("zfsAvailHint");
+        const box = document.getElementById("storagePoolsBox");
         clearNode(box);
-        const r = await apiRequest("GET", "/api/v1/health/probe");
-        if (!r.ok) {
-          sumEl.textContent = "加载健康探测失败：" + r.error;
+        const r = await apiRequest("GET", "/api/v1/storage/pools");
+        if (!r.ok || !r.data) {
+          hint.textContent = "加载存储池失败：" + (r.error || "-");
           return;
         }
-        const d = r.data || {};
-        const mode = d.adapter_mode || "dry-run";
-        modeBadge.textContent = "mode: " + mode;
-        modeBadge.className = "badge " + (mode === "real" ? "badge-warn" : "badge-info");
-
-        const cc = d.commit_confirm || {};
-        const sd = d.storage_disks || {};
-        const mg = d.management_guard || {};
-        const lastEv = cc.last_tx_event ? (cc.last_tx_event.outcome + " (" + (cc.last_tx_event.tx_id || "-") + ")") : "无历史回滚/提交记录";
-        sumEl.textContent = "总体状态: " + (d.status || "-") + " | 执行模式: " + mode + " | 磁盘: " + (sd.disk_count || 0) + " (受保护 OS 盘: " + (sd.os_disk_count || 0) + ") | 最近事务事件: " + lastEv;
-
+        hint.textContent = "ZFS 工具链: " + (r.data.zfs_available ? "可用" : "未安装（仅推荐 MergerFS）");
+        const pools = r.data.configured_pools || [];
+        if (pools.length === 0) {
+          box.appendChild(el("div", "empty", "暂无已配置存储池"));
+          return;
+        }
         const tbl = el("table");
         const tbody = el("tbody");
-        const rows = [
-          ["Commit-Confirm 状态", (cc.tx_state || "IDLE") + (cc.active_tx ? " (tx_id=" + cc.active_tx.tx_id + ")" : "")],
-          ["受保护管理网口", ((mg.protected_ifaces || []).join(", ") || "未探测到")],
-          ["受保护管理 PCIe", ((mg.protected_pcis || []).join(", ") || "未探测到（fail-closed 保护激活）")],
-          ["OpenWrt / libvirt", (d.libvirt_openwrt && (d.libvirt_openwrt.vm_state || d.libvirt_openwrt.error)) || "-"],
-          ["核心网桥 br-lan", (d.network_bridge && (d.network_bridge.status + (d.network_bridge.error ? " - " + d.network_bridge.error : ""))) || "-"]
-        ];
-        rows.forEach(function (pair) {
+        pools.forEach(function (p) {
           const tr = el("tr");
-          tr.appendChild(el("th", "", pair[0]));
-          tr.appendChild(el("td", "", pair[1]));
+          tr.appendChild(el("td", "mono", p.name));
+          tr.appendChild(el("td", "mono", p.type));
+          tr.appendChild(el("td", "mono", p.mountpoint || "-"));
+          const td = el("td");
+          const delBtn = el("button", "danger", "Destroy");
+          delBtn.type = "button"; delBtn.setAttribute("data-write-op", "true");
+          delBtn.addEventListener("click", function () {
+            openConfirmModal({
+              title: "销毁存储池 " + p.name,
+              variant: "red",
+              lines: [{ text: "该操作将销毁存储池元数据，请确认已备份数据。" }],
+              requireCheckbox: true,
+              checkboxLabel: "我确认销毁存储池 " + p.name,
+              okText: "确认销毁",
+              onConfirm: async function () {
+                const dr = await apiRequest("POST", "/api/v1/storage/pools/" + encodeURIComponent(p.name) + "/destroy", { type: p.type, confirm: true }, true);
+                if (!dr.ok) { showToast("err", dr.error); return; }
+                showToast("warn", "已触发销毁存储池 " + p.name);
+                await loadStoragePools();
+              }
+            });
+          });
+          td.appendChild(delBtn);
+          tr.appendChild(td);
           tbody.appendChild(tr);
         });
         tbl.appendChild(tbody);
         box.appendChild(tbl);
       }
 
-      async function downloadDiagnosticsBundle(btn) {
-        await withButtonLock(btn, async function () {
-          try {
-            const resp = await fetch("/api/v1/diagnostics/bundle", {
-              method: "GET",
-              headers: authHeaders(false)
-            });
-            if (!resp.ok) {
-              const txt = await resp.text();
-              showToast("err", formatStatusError(resp.status, txt));
-              if (resp.status === 401) document.getElementById("tokenInput").focus();
-              return;
-            }
-            const blob = await resp.blob();
-            const url = URL.createObjectURL(blob);
-            const a = document.createElement("a");
-            a.href = url;
-            a.download = "homelab-diagnostics.tar.gz";
-            document.body.appendChild(a);
-            a.click();
-            document.body.removeChild(a);
-            URL.revokeObjectURL(url);
-            showToast("ok", "已导出脱敏诊断包 homelab-diagnostics.tar.gz");
-          } catch (err) {
-            showToast("err", "导出诊断包失败：" + err.message);
-          }
+      async function loadSharesPreview() {
+        const box = document.getElementById("sharesPreviewBox");
+        clearNode(box);
+        const r = await apiRequest("GET", "/api/v1/storage/shares/preview");
+        if (!r.ok || !r.data) {
+          box.appendChild(el("div", "empty", "加载共享预览失败：" + (r.error || "-")));
+          return;
+        }
+        box.appendChild(el("pre", "code-box", JSON.stringify(r.data, null, 2)));
+      }
+
+      // --- Tab 4: OpenWrt Builder & Lifecycle ---
+      function updateResourceSliders() {
+        const cpu = parseInt(document.getElementById("bldCpuRange").value, 10) || 2;
+        const mem = parseInt(document.getElementById("bldMemRange").value, 10) || 4;
+        document.getElementById("bldCpuVal").textContent = String(cpu);
+        document.getElementById("bldMemVal").textContent = String(mem);
+        const cpuRatio = cpu / Math.max(1, appState.hostCpuCores);
+        const memRatio = mem / Math.max(1, appState.hostRamGiB);
+        const cw = document.getElementById("bldCpuWarn");
+        const mw = document.getElementById("bldMemWarn");
+        cw.textContent = cpuRatio > 0.75 ? "（高负载 >75%）" : "";
+        cw.className = cpuRatio > 0.75 ? "slider-warn" : "";
+        mw.textContent = memRatio > 0.70 ? "（高负载 >70%）" : "";
+        mw.className = memRatio > 0.70 ? "slider-warn" : "";
+      }
+
+      function collectInitConfig() {
+        return {
+          lan_ip: document.getElementById("initLanIpInput").value.trim(),
+          netmask: document.getElementById("initNetmaskInput").value.trim(),
+          gateway: document.getElementById("initGatewayInput").value.trim(),
+          dns: document.getElementById("initDnsInput").value.trim(),
+          disable_lan_dhcp: document.getElementById("initDisableDhcpCheck").checked,
+          initial_root_password: document.getElementById("initPwdInput").value
+        };
+      }
+
+      async function loadBuilderPrecheck() {
+        const box = document.getElementById("builderPrecheckBox");
+        const r = await apiRequest("GET", "/api/v1/openwrt/builder/precheck");
+        if (!r.ok || !r.data) {
+          box.textContent = "宿主预检失败：" + (r.error || "-");
+          return;
+        }
+        const d = r.data;
+        if (d.cpu_cores > 0) appState.hostCpuCores = d.cpu_cores;
+        if (d.available_ram_gib > 0) appState.hostRamGiB = d.available_ram_gib;
+        updateResourceSliders();
+        box.textContent = "Docker: " + (d.docker_available ? "可用 (" + (d.docker_version || "ok") + ")" : "未就绪") +
+          " | 用户: " + (d.non_root_user || "builder") + " (" + d.builder_uid + ":" + d.builder_gid + ")" +
+          " | 磁盘可用: " + (d.free_disk_gib || 0) + " GiB | 推荐并发: -j" + (d.recommended_jobs || 1) +
+          " | " + (d.toolchain_status || "");
+      }
+
+      function renderWhitelist(wl) {
+        const redBox = document.getElementById("wlRedlineBox");
+        const usrBox = document.getElementById("wlUserBox");
+        clearNode(redBox); clearNode(usrBox);
+        (wl.redline_locked || []).forEach(function (pkg) {
+          redBox.appendChild(el("span", "badge badge-err mono", pkg));
+        });
+        document.getElementById("wlThemeInput").value = wl.active_theme || "luci-theme-material3";
+        appState.wlUserLocked = (wl.user_locked || []).slice();
+        if (appState.wlUserLocked.length === 0) {
+          usrBox.appendChild(el("span", "muted", "暂无自定义锁定包"));
+          return;
+        }
+        appState.wlUserLocked.forEach(function (pkg) {
+          const pill = el("span", "badge badge-info mono", pkg + " ");
+          const rmBtn = el("button", "secondary", "x");
+          rmBtn.type = "button"; rmBtn.style.padding = "0 5px";
+          rmBtn.addEventListener("click", function () {
+            appState.wlUserLocked = appState.wlUserLocked.filter(function (x) { return x !== pkg; });
+            renderWhitelist({ redline_locked: wl.redline_locked, active_theme: document.getElementById("wlThemeInput").value, user_locked: appState.wlUserLocked });
+          });
+          pill.appendChild(rmBtn);
+          usrBox.appendChild(pill);
         });
       }
 
-      // 绑定 Tab 切换
-      document.querySelectorAll(".tab-btn").forEach(function (btn) {
-        btn.addEventListener("click", function () {
-          const target = btn.getAttribute("data-tab");
-          document.querySelectorAll(".tab-btn").forEach(function (b) { b.classList.remove("active"); });
-          document.querySelectorAll(".tab-panel").forEach(function (p) { p.classList.remove("active"); });
-          btn.classList.add("active");
-          const panel = document.getElementById("tab-" + target);
-          if (panel) panel.classList.add("active");
+      async function loadWhitelist() {
+        const r = await apiRequest("GET", "/api/v1/openwrt/builder/whitelist");
+        if (r.ok && r.data) renderWhitelist(r.data);
+      }
+
+      function renderStageBar(stages) {
+        const bar = document.getElementById("stageBar");
+        clearNode(bar);
+        const list = stages && stages.length ? stages : [
+          { label: "准备环境", status: "pending", duration_sec: 0 },
+          { label: "源码与 Feeds", status: "pending", duration_sec: 0 },
+          { label: "镜像编译", status: "pending", duration_sec: 0 },
+          { label: "打包产物", status: "pending", duration_sec: 0 },
+          { label: "SHA-256 校验", status: "pending", duration_sec: 0 }
+        ];
+        list.forEach(function (st, idx) {
+          const step = el("div", "stage-step " + (st.status || "pending"));
+          step.appendChild(el("div", "", (idx + 1) + ". " + (st.label || st.name)));
+          step.appendChild(el("div", "muted mono", (st.status || "pending") + " · " + (st.duration_sec || 0) + "s"));
+          bar.appendChild(step);
         });
+      }
+
+      function renderShaCompareCell(expected, actual) {
+        const wrap = el("div", "mono");
+        const exp = String(expected || "");
+        const act = String(actual || "");
+        const shortText = act.length > 16 ? act.slice(0, 8) + "..." + act.slice(-8) : (act || "-");
+        const shortSpan = el("span", "", shortText + " ");
+        const toggleBtn = el("button", "secondary", "展开64位");
+        toggleBtn.type = "button"; toggleBtn.style.padding = "1px 6px";
+        const fullBox = el("div", "mono");
+        fullBox.style.display = "none"; fullBox.style.marginTop = "4px"; fullBox.style.wordBreak = "break-all";
+        for (let i = 0; i < Math.max(exp.length, act.length); i++) {
+          const ch = act[i] || " ";
+          const span = el("span", exp[i] !== act[i] ? "sha-diff-char-bad" : "", ch);
+          fullBox.appendChild(span);
+        }
+        toggleBtn.addEventListener("click", function () {
+          const open = fullBox.style.display === "block";
+          fullBox.style.display = open ? "none" : "block";
+          toggleBtn.textContent = open ? "展开64位" : "收起";
+        });
+        wrap.appendChild(shortSpan);
+        wrap.appendChild(toggleBtn);
+        wrap.appendChild(fullBox);
+        return wrap;
+      }
+
+      function renderArtifacts(job) {
+        const box = document.getElementById("artifactsBox");
+        clearNode(box);
+        const arts = (job && job.artifacts) || [];
+        if (arts.length === 0) return;
+        const tbl = el("table");
+        const hr = el("tr");
+        ["产物文件名", "SHA-256 核对", "状态", "安全导入"].forEach(function (h) { hr.appendChild(el("th", "", h)); });
+        const thead = el("thead"); thead.appendChild(hr); tbl.appendChild(thead);
+        const tbody = el("tbody");
+        arts.forEach(function (a) {
+          const tr = el("tr");
+          tr.appendChild(el("td", "mono", a.name));
+          const shaTd = el("td");
+          shaTd.appendChild(renderShaCompareCell(a.expected_sha256, a.actual_sha256));
+          tr.appendChild(shaTd);
+          tr.appendChild(el("td", "", a.verify_status || "-"));
+          const actTd = el("td");
+          const impBtn = el("button", "ok", "一键送入安全导入预检");
+          impBtn.type = "button";
+          impBtn.disabled = !(a.verify_status === "MATCH" && a.importable);
+          impBtn.addEventListener("click", function () {
+            withButtonLock(impBtn, async function () {
+              const bios = a.name.toLowerCase().indexOf("efi") >= 0 ? "ovmf" : "seabios";
+              const r = await apiRequest("POST", "/api/v1/compute/openwrt/import", {
+                source: "builder",
+                builder_job_id: job.id,
+                artifact_name: a.name,
+                expected_sha256: a.actual_sha256,
+                bios_mode: bios,
+                expected_format: "img.gz"
+              }, true);
+              if (!r.ok) { showToast("err", r.error); return; }
+              document.getElementById("swapImportIdInput").value = r.data.import_id || "";
+              const badge = document.getElementById("openwrtImportOriginBadge");
+              badge.textContent = "来源：构建器 #" + job.id + " · SHA-256 已复核 (" + (r.data.status || "READY_FOR_DEPLOY") + ")";
+              badge.style.display = "inline-flex";
+              document.getElementById("openwrtImportCard").scrollIntoView({ behavior: "smooth" });
+              showToast("ok", "产物已通过 4 道安全护栏并停在预检态");
+            });
+          });
+          actTd.appendChild(impBtn);
+          tr.appendChild(actTd);
+          tbody.appendChild(tr);
+        });
+        tbl.appendChild(tbody);
+        box.appendChild(tbl);
+      }
+
+      function renderDiffReport(rep) {
+        const badge = document.getElementById("diffLevelBadge");
+        const cross = document.getElementById("diffCrossGenBanner");
+        const sumEl = document.getElementById("diffSummaryBox");
+        const vBox = document.getElementById("diffViolationsBox");
+        const swapBtn = document.getElementById("swapExecBtn");
+        clearNode(vBox);
+
+        if (!rep) {
+          badge.textContent = "尚未核查";
+          badge.className = "badge badge-info";
+          cross.className = "banner banner-tx";
+          return;
+        }
+        badge.textContent = rep.level || "-";
+        badge.className = "badge " + (rep.level === "PASS" ? "badge-ok" : rep.level === "WARNING" ? "badge-warn" : "badge-err");
+        sumEl.textContent = (rep.package_source_label || "") + " | " + (rep.summary || "");
+        swapBtn.disabled = appState.safeMode || rep.level === "BLOCKED";
+
+        if (rep.cross_gen && rep.cross_gen.has_cross_gen_change) {
+          cross.textContent = rep.cross_gen.banner_message;
+          cross.className = "banner banner-tx show";
+        } else {
+          cross.className = "banner banner-tx";
+        }
+
+        (rep.hard_blocked_violations || []).forEach(function (v) {
+          vBox.appendChild(el("div", "badge badge-err", "红线拦截: " + v));
+        });
+        (rep.missing_business_packages || []).forEach(function (p) {
+          vBox.appendChild(el("div", "badge badge-warn mono", "缺失业务包: " + p));
+        });
+      }
+
+      function renderLogTerminal() {
+        const term = document.getElementById("logTerminal");
+        const onlyErr = document.getElementById("logOnlyErrCheck").checked;
+        clearNode(term);
+        const list = appState.logEntries || [];
+        if (list.length === 0) {
+          term.appendChild(el("div", "log-line muted", "# 暂无日志输出"));
+          return;
+        }
+        list.forEach(function (e) {
+          if (onlyErr && e.level !== "ERROR" && e.level !== "WARN") return;
+          const cls = e.level === "ERROR" ? "log-line log-err" : e.level === "WARN" ? "log-line log-warn" : e.level === "OK" ? "log-line log-ok" : "log-line";
+          term.appendChild(el("div", cls, "[" + (e.ts || "") + "] [" + (e.level || "INFO") + "] " + (e.message || "")));
+        });
+        if (document.getElementById("logAutoScrollCheck").checked) {
+          term.scrollTop = term.scrollHeight;
+        }
+      }
+
+      async function loadBuilderLogs(jobId) {
+        const q = jobId ? ("?job_id=" + encodeURIComponent(jobId) + "&tail=200") : "?tail=200";
+        const r = await apiRequest("GET", "/api/v1/openwrt/builder/logs" + q);
+        if (!r.ok || !r.data) return;
+        appState.logEntries = r.data.entries || [];
+        appState.logSnapshotJobId = r.data.is_snapshot ? jobId : "";
+        document.getElementById("logHeaderLabel").textContent = r.data.is_snapshot
+          ? "[历史快照 · #" + jobId + "]"
+          : "实时编译日志终端（默认 tail=200）";
+        document.getElementById("logBackLiveBtn").style.display = r.data.is_snapshot ? "inline-flex" : "none";
+        renderLogTerminal();
+      }
+
+      async function loadBuilderStatusAndHistory() {
+        const sr = await apiRequest("GET", "/api/v1/openwrt/builder/status");
+        if (sr.ok && sr.data) {
+          const job = sr.data.active_job || sr.data.latest_job;
+          renderStageBar(job && job.stages);
+          renderArtifacts(job);
+          renderDiffReport(sr.data.latest_report);
+          const cs = sr.data.cache_stats || {};
+          document.getElementById("cacheStatsBox").textContent = "dl/ 文件数: " + (cs.dl_files_count || 0) +
+            "（残缺 <1KB: " + (cs.small_corrupt_count || 0) + "） | 归档任务数: " + (cs.artifacts_count || 0);
+        }
+
+        const filter = document.getElementById("histFilterSelect").value;
+        const hr = await apiRequest("GET", "/api/v1/openwrt/builder/history?status=" + encodeURIComponent(filter) + "&limit=10");
+        const hBox = document.getElementById("historyTableBox");
+        clearNode(hBox);
+        const items = (hr.ok && hr.data && hr.data.items) || [];
+        if (items.length === 0) {
+          hBox.appendChild(el("div", "empty", "暂无历史构建记录"));
+          return;
+        }
+        const tbl = el("table");
+        const thead = el("thead");
+        const htr = el("tr");
+        ["Job ID", "模式/目标", "状态", "操作"].forEach(function (h) { htr.appendChild(el("th", "", h)); });
+        thead.appendChild(htr); tbl.appendChild(thead);
+        const tbody = el("tbody");
+        items.forEach(function (it) {
+          const tr = el("tr");
+          tr.appendChild(el("td", "mono", it.id));
+          tr.appendChild(el("td", "mono", (it.mode || "-") + " / " + (it.boot_target || "-")));
+          tr.appendChild(el("td", "", it.status || "-"));
+          const act = el("td", "row-actions");
+          const reuseBtn = el("button", "secondary", "复用参数");
+          reuseBtn.type = "button";
+          reuseBtn.addEventListener("click", function () {
+            document.getElementById("bldRepoInput").value = it.repo_url || "";
+            document.getElementById("bldBranchInput").value = it.branch || "master";
+            document.getElementById("bldArchInput").value = it.target_arch || "x86/64";
+            document.getElementById("bldDedupeCheck").checked = Boolean(it.dedupe_feeds);
+            document.getElementById("bldCleanDlCheck").checked = Boolean(it.clean_dl_before);
+            showToast("ok", "已回填 #" + it.id + " 参数至表单（未自动启动编译）");
+          });
+          const logBtn = el("button", "secondary", "日志");
+          logBtn.type = "button";
+          logBtn.addEventListener("click", function () { loadBuilderLogs(it.id); });
+          act.appendChild(reuseBtn);
+          act.appendChild(logBtn);
+          tr.appendChild(act);
+          tbody.appendChild(tr);
+        });
+        tbl.appendChild(tbody);
+        hBox.appendChild(tbl);
+      }
+
+      async function loadOpenWrtStatus() {
+        const box = document.getElementById("openwrtStatusBox");
+        const r = await apiRequest("GET", "/api/v1/compute/openwrt/status");
+        if (!r.ok || !r.data) { box.textContent = "OpenWrt 状态：" + (r.error || "-"); return; }
+        box.textContent = "VM: " + (r.data.name || "openwrt") + " | 状态: " + (r.data.state || "-") + (r.data.dry_run ? " (dry-run)" : "");
+      }
+
+      async function loadComposeList() {
+        const box = document.getElementById("composeListBox");
+        clearNode(box);
+        const r = await apiRequest("GET", "/api/v1/compute/compose");
+        const items = (r.ok && r.data && r.data.projects) || [];
+        if (items.length === 0) {
+          box.appendChild(el("div", "empty", "暂无 Docker Compose 项目"));
+          return;
+        }
+        items.forEach(function (name) {
+          const row = el("div", "check-row");
+          row.appendChild(el("span", "mono", name));
+          const btn = el("button", "secondary", "查看状态");
+          btn.type = "button";
+          btn.addEventListener("click", async function () {
+            const sr = await apiRequest("GET", "/api/v1/compute/compose/" + encodeURIComponent(name) + "/status");
+            const out = document.getElementById("composeStatusOut");
+            out.style.display = "block";
+            out.textContent = sr.ok ? JSON.stringify(sr.data, null, 2) : sr.error;
+          });
+          row.appendChild(btn);
+          box.appendChild(row);
+        });
+      }
+
+      async function refreshAll() {
+        const btn = document.getElementById("refreshAllBtn");
+        btn.classList.add("spinning");
+        try {
+          await loadHealthz();
+          await Promise.all([
+            loadHealthProbe(),
+            loadState(),
+            loadOrchestrator(),
+            loadInventory(),
+            loadNetworkPreview(),
+            loadStorageDisks(),
+            loadStoragePools(),
+            loadSharesPreview(),
+            loadBuilderPrecheck(),
+            loadWhitelist(),
+            loadBuilderStatusAndHistory(),
+            loadBuilderLogs(appState.logSnapshotJobId),
+            loadOpenWrtStatus(),
+            loadComposeList()
+          ]);
+        } finally {
+          btn.classList.remove("spinning");
+        }
+      }
+
+      // --- 事件绑定 ---
+      document.querySelectorAll(".tab-btn").forEach(function (btn) {
+        btn.addEventListener("click", function () { switchTab(btn.getAttribute("data-tab")); });
       });
 
-      // Token 操作（仅 sessionStorage）
+      document.getElementById("themeToggleBtn").addEventListener("click", function () {
+        const cur = document.documentElement.getAttribute("data-theme") || "dark";
+        applyTheme(cur === "dark" ? "light" : "dark");
+      });
+
+      document.getElementById("refreshAllBtn").addEventListener("click", refreshAll);
+      document.getElementById("toastCloseBtn").addEventListener("click", hideToast);
+
       const tokenInput = document.getElementById("tokenInput");
       tokenInput.value = getToken();
       document.getElementById("saveTokenBtn").addEventListener("click", function () {
         const v = tokenInput.value.trim();
-        if (v) {
-          sessionStorage.setItem(TOKEN_KEY, v);
-        } else {
-          sessionStorage.removeItem(TOKEN_KEY);
-        }
+        if (v) sessionStorage.setItem(TOKEN_KEY, v); else sessionStorage.removeItem(TOKEN_KEY);
         hideToast();
         refreshAll();
       });
       document.getElementById("clearTokenBtn").addEventListener("click", function () {
         sessionStorage.removeItem(TOKEN_KEY);
         tokenInput.value = "";
-        showToast("warn", "已清除 sessionStorage 中的 Token");
+        showToast("warn", "已清除 sessionStorage Token");
         refreshAll();
       });
-      document.getElementById("refreshAllBtn").addEventListener("click", refreshAll);
+
+      // 导出脱敏诊断包
       document.getElementById("diagExportBtn").addEventListener("click", function (ev) {
-        downloadDiagnosticsBundle(ev.currentTarget);
-      });
-      document.getElementById("pvePlanBtn").addEventListener("click", function (ev) {
         withButtonLock(ev.currentTarget, async function () {
-          const confText = document.getElementById("pveConfInput").value.trim();
-          const sumEl = document.getElementById("pvePlanSummary");
-          const out = document.getElementById("pvePlanOut");
-          if (!confText) {
-            showToast("warn", "请先粘贴 PVE .conf 原文");
-            return;
-          }
-          const r = await apiRequest("POST", "/api/v1/compute/pve/plan", { conf: confText }, true);
-          out.style.display = "block";
-          if (!r.ok) {
-            sumEl.textContent = "预检失败：" + r.error;
-            out.textContent = r.error;
-            showToast("err", r.error);
-            return;
-          }
-          const p = r.data || {};
-          sumEl.textContent = (p.blocked ? "已阻断 (fail-closed)：" + (p.blocking_reasons || []).join("; ") : "预检通过（只读）") + " | 缺失网桥: " + ((p.missing_bridges || []).join(", ") || "无");
-          out.textContent = JSON.stringify(p, null, 2);
-          showToast(p.blocked ? "warn" : "ok", p.blocked ? "PVE 迁移预检触发高危冲突阻断" : "PVE 只读迁移预检完成");
+          const resp = await fetch("/api/v1/diagnostics/bundle", { method: "GET", headers: authHeaders(false) });
+          if (!resp.ok) { showToast("err", formatStatusError(resp.status, await resp.text())); return; }
+          const blob = await resp.blob();
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement("a");
+          a.href = url; a.download = "homelab-diagnostics.tar.gz";
+          document.body.appendChild(a); a.click(); document.body.removeChild(a);
+          URL.revokeObjectURL(url);
+          showToast("ok", "已导出脱敏诊断包 homelab-diagnostics.tar.gz");
         });
       });
-      document.getElementById("toastCloseBtn").addEventListener("click", hideToast);
 
-      // 活跃事务 Confirm / Rollback
+      // 弹窗事件
+      document.getElementById("confirmModalCheck").addEventListener("change", function (ev) {
+        document.getElementById("confirmModalOkBtn").disabled = !ev.target.checked;
+      });
+      document.getElementById("confirmModalCancelBtn").addEventListener("click", closeAllModals);
+      document.getElementById("confirmModalOkBtn").addEventListener("click", async function () {
+        const fn = appState.modalConfirmAction;
+        closeAllModals();
+        if (fn) await fn();
+      });
+      document.getElementById("sshModalCancelBtn").addEventListener("click", closeAllModals);
+
+      // 事务确认/回滚
       document.getElementById("txConfirmBtn").addEventListener("click", function (ev) {
         if (!appState.activeTxId) return;
         withButtonLock(ev.currentTarget, async function () {
           const r = await apiRequest("POST", "/api/v1/tx/" + encodeURIComponent(appState.activeTxId) + "/confirm", undefined, true);
           if (!r.ok) { showToast("err", r.error); return; }
-          showToast("ok", "事务 " + appState.activeTxId + " 已确认提交");
+          showToast("ok", "事务已确认提交");
           await refreshAll();
         });
       });
-      document.getElementById("txRollbackBtn").addEventListener("click", function (ev) {
+      document.getElementById("txRollbackBtn").addEventListener("click", function () {
         if (!appState.activeTxId) return;
-        if (!window.confirm("确定立即回滚事务 " + appState.activeTxId + " 吗？")) return;
-        withButtonLock(ev.currentTarget, async function () {
-          const r = await apiRequest("POST", "/api/v1/tx/" + encodeURIComponent(appState.activeTxId) + "/rollback", undefined, true);
-          if (!r.ok) { showToast("err", r.error); return; }
-          showToast("warn", "事务 " + appState.activeTxId + " 已回滚");
-          await refreshAll();
-        });
-      });
-
-      // 网络预览与应用
-      document.getElementById("netRefreshBtn").addEventListener("click", loadNetworkPreview);
-      document.getElementById("netApplyBtn").addEventListener("click", function (ev) {
-        if (!window.confirm("确定应用当前编译出的 50-homelab-* 网络配置并执行 networkctl reload 吗？")) return;
-        withButtonLock(ev.currentTarget, async function () {
-          const r = await apiRequest("POST", "/api/v1/network/apply", undefined, true);
-          const out = document.getElementById("netActionOut");
-          out.style.display = "block";
-          if (!r.ok) {
-            out.textContent = r.error;
-            showToast("err", r.error);
-            return;
+        openConfirmModal({
+          title: "紧急回滚活跃事务",
+          variant: "red",
+          lines: [{ text: "确认立即回滚事务 " + appState.activeTxId + " 并恢复上一版 50-homelab-* 网络配置？" }],
+          okText: "立即回滚",
+          onConfirm: async function () {
+            const r = await apiRequest("POST", "/api/v1/tx/" + encodeURIComponent(appState.activeTxId) + "/rollback", undefined, true);
+            if (!r.ok) { showToast("err", r.error); return; }
+            showToast("warn", "事务已回滚");
+            await refreshAll();
           }
-          out.textContent = JSON.stringify(r.data, null, 2);
-          showToast("ok", "已应用托管网络配置");
-          await loadNetworkPreview();
         });
       });
 
-      // OpenWrt 操作
-      document.getElementById("owRefreshBtn").addEventListener("click", loadOpenWrtStatus);
-      document.getElementById("owImportBtn").addEventListener("click", function (ev) {
-        const src = document.getElementById("owSourceInput").value.trim();
-        if (!src) { showToast("warn", "请输入固件本地路径"); return; }
+      // 网络应用
+      document.getElementById("netRefreshBtn").addEventListener("click", loadNetworkPreview);
+      document.getElementById("netApplyBtn").addEventListener("click", function () {
+        openConfirmModal({
+          title: "应用托管网络配置",
+          variant: "amber",
+          lines: [{ text: "将写入 50-homelab-* 托管文件并执行 networkctl reload，非托管文件将完好保留。" }],
+          okText: "确认应用",
+          onConfirm: async function () {
+            const r = await apiRequest("POST", "/api/v1/network/apply", undefined, true);
+            const out = document.getElementById("netActionOut");
+            out.style.display = "block";
+            out.textContent = r.ok ? JSON.stringify(r.data, null, 2) : r.error;
+            showToast(r.ok ? "ok" : "err", r.ok ? "已应用托管网络配置" : r.error);
+          }
+        });
+      });
+
+      // 存储池与共享
+      document.getElementById("poolTypeSelect").addEventListener("change", function (ev) {
+        document.getElementById("poolLayoutField").style.display = ev.target.value === "zfs" ? "flex" : "none";
+        appState.planReady = false; updateCreateButtonState();
+      });
+      document.getElementById("poolConfirmCheck").addEventListener("change", updateCreateButtonState);
+      document.getElementById("poolPlanBtn").addEventListener("click", function (ev) {
         withButtonLock(ev.currentTarget, async function () {
-          const r = await apiRequest("POST", "/api/v1/compute/openwrt/import", { source_path: src }, true);
-          const out = document.getElementById("owActionOut");
+          const r = await apiRequest("POST", "/api/v1/storage/pools/plan", collectPoolRequest(false), true);
+          const out = document.getElementById("poolPlanOut");
+          out.style.display = "block";
+          appState.planReady = r.ok;
+          updateCreateButtonState();
+          out.textContent = r.ok ? JSON.stringify(r.data, null, 2) : r.error;
+          showToast(r.ok ? "ok" : "err", r.ok ? "Plan 预览通过" : r.error);
+        });
+      });
+      document.getElementById("poolCreateBtn").addEventListener("click", function (ev) {
+        withButtonLock(ev.currentTarget, async function () {
+          const r = await apiRequest("POST", "/api/v1/storage/pools/create", collectPoolRequest(true), true);
+          if (!r.ok) { showToast("err", r.error); return; }
+          showToast("ok", "存储池创建请求已执行");
+          await loadStoragePools();
+        });
+      });
+      document.getElementById("sharesRefreshBtn").addEventListener("click", loadSharesPreview);
+      document.getElementById("sharesApplyBtn").addEventListener("click", function () {
+        openConfirmModal({
+          title: "应用 SMB / NFS 共享配置",
+          variant: "amber",
+          lines: [{ text: "确认更新受控共享配置块并重载服务？" }],
+          okText: "确认应用",
+          onConfirm: async function () {
+            const r = await apiRequest("POST", "/api/v1/storage/shares/apply", {}, true);
+            showToast(r.ok ? "ok" : "err", r.ok ? "共享配置已应用" : r.error);
+          }
+        });
+      });
+
+      // PVE 只读迁移预检
+      document.getElementById("pvePlanBtn").addEventListener("click", function (ev) {
+        withButtonLock(ev.currentTarget, async function () {
+          const conf = document.getElementById("pveConfInput").value.trim();
+          if (!conf) { showToast("warn", "请先粘贴 PVE .conf 原文"); return; }
+          const r = await apiRequest("POST", "/api/v1/compute/pve/plan", { conf: conf }, false);
+          const out = document.getElementById("pvePlanOut");
+          const sum = document.getElementById("pvePlanSummary");
+          out.style.display = "block";
+          if (!r.ok) { sum.textContent = r.error; out.textContent = r.error; showToast("err", r.error); return; }
+          appState.lastPveXml = r.data.domain_xml || "";
+          document.getElementById("pveCopyXmlBtn").disabled = !appState.lastPveXml;
+          document.getElementById("pveDownloadXmlBtn").disabled = !appState.lastPveXml;
+          sum.textContent = (r.data.blocked ? "高危冲突阻断: " + (r.data.blocking_reasons || []).join("; ") : "预检通过") + " | 缺失网桥: " + ((r.data.missing_bridges || []).join(", ") || "无");
+          out.textContent = JSON.stringify(r.data, null, 2);
+          showToast(r.data.blocked ? "warn" : "ok", r.data.blocked ? "触发管理口/IOMMU 冲突阻断" : "PVE 只读迁移预检完成");
+        });
+      });
+      document.getElementById("pveCopyXmlBtn").addEventListener("click", function () {
+        if (appState.lastPveXml) copyText(appState.lastPveXml, "domain.xml");
+      });
+      document.getElementById("pveDownloadXmlBtn").addEventListener("click", function () {
+        if (!appState.lastPveXml) return;
+        const blob = new Blob([appState.lastPveXml], { type: "application/xml" });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url; a.download = "domain.xml";
+        document.body.appendChild(a); a.click(); document.body.removeChild(a);
+        URL.revokeObjectURL(url);
+      });
+
+      // OpenWrt Builder 事件
+      document.getElementById("owPrecheckBtn").addEventListener("click", loadBuilderPrecheck);
+      document.getElementById("owLiveProbeBtn").addEventListener("click", function () {
+        appState.sshAction = "probe";
+        document.getElementById("sshModalTitle").textContent = "提取现网插件与主题 (opkg/apk)";
+        document.getElementById("sshModalBackdrop").classList.add("open");
+        document.getElementById("sshHostInput").focus();
+      });
+      document.getElementById("owLiveBackupBtn").addEventListener("click", function () {
+        appState.sshAction = "backup";
+        document.getElementById("sshModalTitle").textContent = "备份现网 OpenWrt 配置 (sysupgrade -b)";
+        document.getElementById("sshModalBackdrop").classList.add("open");
+        document.getElementById("sshHostInput").focus();
+      });
+      document.getElementById("sshModalSubmitBtn").addEventListener("click", function (ev) {
+        withButtonLock(ev.currentTarget, async function () {
+          const payload = {
+            host: document.getElementById("sshHostInput").value.trim(),
+            port: parseInt(document.getElementById("sshPortInput").value, 10) || 22,
+            username: document.getElementById("sshUserInput").value.trim() || "root",
+            auth_mode: document.getElementById("sshAuthModeSelect").value,
+            secret: document.getElementById("sshSecretInput").value,
+            expected_host_key_fp: document.getElementById("sshFpInput").value.trim()
+          };
+          document.getElementById("sshSecretInput").value = "";
+          const ep = appState.sshAction === "backup" ? "/api/v1/openwrt/builder/live/backup" : "/api/v1/openwrt/builder/live/probe";
+          const r = await apiRequest("POST", ep, payload, appState.sshAction === "backup");
+          closeAllModals();
+          if (!r.ok) { showToast("err", r.error); return; }
+          document.getElementById("builderLiveStatusBox").textContent = r.data.summary + (r.data.host_key_fingerprint ? " | 指纹: " + r.data.host_key_fingerprint : "");
+          if (r.data.baseline && r.data.baseline.network) {
+            const n = r.data.baseline.network;
+            if (n.lan_ip) document.getElementById("initLanIpInput").value = n.lan_ip;
+            if (n.netmask) document.getElementById("initNetmaskInput").value = n.netmask;
+            if (n.gateway) document.getElementById("initGatewayInput").value = n.gateway;
+            if (n.dns) document.getElementById("initDnsInput").value = n.dns;
+          }
+          showToast("ok", r.data.summary || "操作完成");
+          await loadWhitelist();
+        });
+      });
+
+      document.getElementById("baselineImportBtn").addEventListener("click", function (ev) {
+        withButtonLock(ev.currentTarget, async function () {
+          const r = await apiRequest("POST", "/api/v1/openwrt/builder/baseline/import", {
+            format: document.getElementById("baselineFormatSelect").value,
+            content: document.getElementById("baselineContentInput").value
+          }, false);
+          if (!r.ok) { showToast("err", r.error); return; }
+          document.getElementById("builderLiveStatusBox").textContent = "已导入离线基线：" + (r.data.package_count || 0) + " 个包";
+          showToast("ok", "离线基线导入成功");
+        });
+      });
+
+      document.getElementById("previewInitBtn").addEventListener("click", function (ev) {
+        withButtonLock(ev.currentTarget, async function () {
+          const r = await apiRequest("POST", "/api/v1/openwrt/builder/preview-init", collectInitConfig(), false);
+          const out = document.getElementById("initPreviewOut");
+          const badge = document.getElementById("initBaselineBadge");
           out.style.display = "block";
           if (!r.ok) { out.textContent = r.error; showToast("err", r.error); return; }
-          out.textContent = JSON.stringify(r.data, null, 2);
-          showToast("ok", "OpenWrt 固件导入完成");
-          await loadOpenWrtStatus();
+          out.textContent = r.data.script_preview || "";
+          badge.textContent = r.data.ssh_baseline_ok ? "SSH 基线：通过" : "SSH 基线：存在告警";
+          badge.className = "badge " + (r.data.ssh_baseline_ok ? "badge-ok" : "badge-err");
+          showToast("ok", "已生成脱敏 99-homelab-init 预览");
+        });
+      });
+
+      document.getElementById("wlUserAddBtn").addEventListener("click", function () {
+        const inp = document.getElementById("wlUserAddInput");
+        const val = inp.value.trim();
+        if (!val) return;
+        if (appState.wlUserLocked.indexOf(val) < 0) appState.wlUserLocked.push(val);
+        inp.value = "";
+        renderWhitelist({ redline_locked: Array.from(document.querySelectorAll("#wlRedlineBox .badge")).map(function (n) { return n.textContent; }), active_theme: document.getElementById("wlThemeInput").value, user_locked: appState.wlUserLocked });
+      });
+      document.getElementById("wlSaveBtn").addEventListener("click", function (ev) {
+        withButtonLock(ev.currentTarget, async function () {
+          const r = await apiRequest("PUT", "/api/v1/openwrt/builder/whitelist", {
+            active_theme: document.getElementById("wlThemeInput").value.trim(),
+            user_locked: appState.wlUserLocked
+          }, true);
+          if (!r.ok) { showToast("err", r.error); return; }
+          renderWhitelist(r.data);
+          showToast("ok", "三层防删白名单已保存");
+        });
+      });
+
+      document.querySelectorAll("#bootTargetGroup .seg-btn").forEach(function (b) {
+        b.addEventListener("click", function () {
+          document.querySelectorAll("#bootTargetGroup .seg-btn").forEach(function (x) { x.classList.remove("active"); });
+          b.classList.add("active");
+          appState.bootTarget = b.getAttribute("data-boot");
+        });
+      });
+      document.getElementById("bldCpuRange").addEventListener("input", updateResourceSliders);
+      document.getElementById("bldMemRange").addEventListener("input", updateResourceSliders);
+
+      document.getElementById("bldPreviewCfgBtn").addEventListener("click", function (ev) {
+        withButtonLock(ev.currentTarget, async function () {
+          const r = await apiRequest("POST", "/api/v1/openwrt/builder/preview-config", {
+            repo_url: document.getElementById("bldRepoInput").value.trim(),
+            branch: document.getElementById("bldBranchInput").value.trim(),
+            target_arch: document.getElementById("bldArchInput").value.trim(),
+            boot_target: appState.bootTarget,
+            dedupe_feeds: document.getElementById("bldDedupeCheck").checked,
+            init_config: collectInitConfig()
+          }, false);
+          const out = document.getElementById("dotConfigPreviewOut");
+          out.style.display = "block";
+          if (!r.ok) { out.textContent = r.error; showToast("err", r.error); return; }
+          out.textContent = r.data.config_preview || "";
+          renderDiffReport(r.data.diff_report);
+          showToast("ok", "已生成 .config 预览并完成编译前预审");
+        });
+      });
+
+      document.getElementById("bldStartBtn").addEventListener("click", function () {
+        const cpu = parseInt(document.getElementById("bldCpuRange").value, 10) || 2;
+        const mem = parseInt(document.getElementById("bldMemRange").value, 10) || 4;
+        const highLoad = (cpu / Math.max(1, appState.hostCpuCores)) > 0.75 || (mem / Math.max(1, appState.hostRamGiB)) > 0.70;
+        openConfirmModal({
+          title: "确认启动 OpenWrt 编译任务",
+          variant: "amber",
+          lines: [
+            { text: "目标：" + document.getElementById("bldArchInput").value.trim() + " / " + appState.bootTarget + " (" + appState.adapterMode + ")" },
+            { text: "资源限额：CPU=" + cpu + " 核, 内存=" + mem + " GiB, blkio-weight=200", mono: true }
+          ],
+          requireCheckbox: highLoad,
+          checkboxLabel: "已知晓高资源占比风险（CPU>75% 或 内存>70%）",
+          okText: "确认启动编译",
+          onConfirm: async function () {
+            const r = await apiRequest("POST", "/api/v1/openwrt/builder/build", {
+              repo_url: document.getElementById("bldRepoInput").value.trim(),
+              branch: document.getElementById("bldBranchInput").value.trim(),
+              target_arch: document.getElementById("bldArchInput").value.trim(),
+              boot_target: appState.bootTarget,
+              cpu_cores: cpu,
+              memory_gib: mem,
+              dedupe_feeds: document.getElementById("bldDedupeCheck").checked,
+              clean_dl_before: document.getElementById("bldCleanDlCheck").checked,
+              confirm_high_load: highLoad,
+              init_config: collectInitConfig()
+            }, true);
+            document.getElementById("initPwdInput").value = "";
+            if (!r.ok) { showToast("err", r.error); return; }
+            showToast("ok", "构建任务已提交：" + (r.data.id || "-"));
+            await loadBuilderStatusAndHistory();
+            await loadBuilderLogs("");
+          }
+        });
+      });
+
+      document.getElementById("bldCancelBtn").addEventListener("click", function (ev) {
+        withButtonLock(ev.currentTarget, async function () {
+          const r = await apiRequest("POST", "/api/v1/openwrt/builder/cancel", {}, true);
+          if (!r.ok) { showToast("err", r.error); return; }
+          showToast("warn", "已触发取消构建");
+          await loadBuilderStatusAndHistory();
+        });
+      });
+
+      document.getElementById("cleanCacheBtn").addEventListener("click", function () {
+        openConfirmModal({
+          title: "清理 dl/ 顶层残缺缓存",
+          variant: "red",
+          lines: [
+            { text: "清理规则：find dl -maxdepth 1 -type f -size -1024c -delete", mono: true },
+            { text: "仅删除 dl/ 顶层小于 1KB 的残缺文件，严禁删除正常完整缓存包、子目录、artifacts/ 与 profiles/。" }
+          ],
+          requireCheckbox: true,
+          checkboxLabel: "我确认仅清理 dl/ 顶层 <1KB 残缺文件（confirm_top_level_only: true）",
+          okText: "确认清理",
+          onConfirm: async function () {
+            const r = await apiRequest("POST", "/api/v1/openwrt/builder/cache/clean", {
+              dry_run: appState.adapterMode === "dry-run",
+              confirm_top_level_only: true
+            }, true);
+            if (!r.ok) { showToast("err", r.error); return; }
+            showToast("ok", "缓存清理完成：命中 " + (r.data.matched_files || []).length + " 项");
+            await loadBuilderStatusAndHistory();
+          }
+        });
+      });
+
+      document.getElementById("exportMdReportBtn").addEventListener("click", function (ev) {
+        withButtonLock(ev.currentTarget, async function () {
+          const resp = await fetch("/api/v1/openwrt/builder/report/markdown", { method: "GET", headers: authHeaders(false) });
+          if (!resp.ok) { showToast("err", formatStatusError(resp.status, await resp.text())); return; }
+          const blob = await resp.blob();
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement("a");
+          a.href = url; a.download = "openwrt-diff-report.md";
+          document.body.appendChild(a); a.click(); document.body.removeChild(a);
+          URL.revokeObjectURL(url);
+          showToast("ok", "已导出脱敏 Markdown 核查报告");
+        });
+      });
+
+      document.getElementById("swapExecBtn").addEventListener("click", function (ev) {
+        withButtonLock(ev.currentTarget, async function () {
+          const importId = document.getElementById("swapImportIdInput").value.trim();
+          const r = await apiRequest("POST", "/api/v1/openwrt/builder/swap", {
+            vm_name: "openwrt",
+            import_id: importId,
+            create_snapshot: true,
+            acknowledge_warnings: document.getElementById("swapAckWarnCheck").checked,
+            probe_timeout_sec: 30
+          }, true);
+          const out = document.getElementById("swapOut");
+          out.style.display = "block";
+          out.textContent = r.ok ? JSON.stringify(r.data, null, 2) : r.error;
+          showToast(r.ok ? "ok" : "err", r.ok ? (r.data.summary || "换盘完成") : r.error);
+        });
+      });
+
+      document.getElementById("histFilterSelect").addEventListener("change", loadBuilderStatusAndHistory);
+      document.getElementById("logOnlyErrCheck").addEventListener("change", renderLogTerminal);
+      document.getElementById("logBackLiveBtn").addEventListener("click", function () { loadBuilderLogs(""); });
+      document.getElementById("logCopyBtn").addEventListener("click", function () {
+        const text = (appState.logEntries || []).map(function (e) { return "[" + e.ts + "] [" + e.level + "] " + e.message; }).join("\n");
+        copyText(text, "编译日志");
+      });
+
+      // OpenWrt KVM 生命周期按钮
+      document.getElementById("owRefreshBtn").addEventListener("click", loadOpenWrtStatus);
+      document.getElementById("owImportBtn").addEventListener("click", function (ev) {
+        withButtonLock(ev.currentTarget, async function () {
+          const r = await apiRequest("POST", "/api/v1/compute/openwrt/import", { source_path: document.getElementById("owSourceInput").value.trim() }, true);
+          const out = document.getElementById("owActionOut");
+          out.style.display = "block";
+          out.textContent = r.ok ? JSON.stringify(r.data, null, 2) : r.error;
+          showToast(r.ok ? "ok" : "err", r.ok ? "固件导入完成" : r.error);
         });
       });
       document.getElementById("owDeployBtn").addEventListener("click", function (ev) {
         withButtonLock(ev.currentTarget, async function () {
           const r = await apiRequest("POST", "/api/v1/compute/openwrt/deploy", {}, true);
-          const out = document.getElementById("owActionOut");
-          out.style.display = "block";
-          if (!r.ok) { out.textContent = r.error; showToast("err", r.error); return; }
-          out.textContent = JSON.stringify(r.data, null, 2);
-          showToast("ok", "OpenWrt Domain XML 已部署");
+          showToast(r.ok ? "ok" : "err", r.ok ? "OpenWrt Domain XML 已部署" : r.error);
           await loadOpenWrtStatus();
         });
       });
       document.getElementById("owStartBtn").addEventListener("click", function (ev) {
         withButtonLock(ev.currentTarget, async function () {
           const r = await apiRequest("POST", "/api/v1/compute/openwrt/start", undefined, true);
-          if (!r.ok) { showToast("err", r.error); return; }
-          showToast("ok", "已触发 OpenWrt 启动");
+          showToast(r.ok ? "ok" : "err", r.ok ? "已触发 OpenWrt 启动" : r.error);
           await loadOpenWrtStatus();
         });
       });
-      document.getElementById("owStopBtn").addEventListener("click", function (ev) {
-        if (!window.confirm("确定停止 OpenWrt 虚拟机吗？")) return;
-        withButtonLock(ev.currentTarget, async function () {
-          const r = await apiRequest("POST", "/api/v1/compute/openwrt/stop", { force: false }, true);
-          if (!r.ok) { showToast("err", r.error); return; }
-          showToast("warn", "已触发 OpenWrt 停止");
-          await loadOpenWrtStatus();
-        });
-      });
-
-      // 存储池表单与两步式确认
-      document.getElementById("poolTypeSelect").addEventListener("change", function (ev) {
-        document.getElementById("poolLayoutField").style.display = ev.target.value === "zfs" ? "flex" : "none";
-        appState.planReady = false;
-        updateCreateButtonState();
-      });
-      ["poolNameInput", "poolMountInput", "poolLayoutSelect"].forEach(function (id) {
-        document.getElementById(id).addEventListener("input", function () {
-          appState.planReady = false;
-          updateCreateButtonState();
-        });
-      });
-      document.getElementById("poolConfirmCheck").addEventListener("change", updateCreateButtonState);
-
-      document.getElementById("poolPlanBtn").addEventListener("click", function (ev) {
-        withButtonLock(ev.currentTarget, async function () {
-          const req = collectPoolRequest(false);
-          const r = await apiRequest("POST", "/api/v1/storage/pools/plan", req, true);
-          const out = document.getElementById("poolPlanOut");
-          out.style.display = "block";
-          if (!r.ok) {
-            appState.planReady = false;
-            updateCreateButtonState();
-            out.textContent = r.error;
-            showToast("err", r.error);
-            return;
+      document.getElementById("owStopBtn").addEventListener("click", function () {
+        openConfirmModal({
+          title: "停止 OpenWrt 虚拟机",
+          variant: "red",
+          lines: [{ text: "确认向 OpenWrt 虚拟机发送关机指令？" }],
+          okText: "确认停止",
+          onConfirm: async function () {
+            const r = await apiRequest("POST", "/api/v1/compute/openwrt/stop", { force: false }, true);
+            showToast(r.ok ? "warn" : "err", r.ok ? "已触发停止" : r.error);
+            await loadOpenWrtStatus();
           }
-          appState.planReady = true;
-          updateCreateButtonState();
-          out.textContent = JSON.stringify(r.data, null, 2);
-          showToast("ok", "Plan 校验通过，请核对命令并勾选确认框后执行 Create");
         });
       });
 
-      document.getElementById("poolCreateBtn").addEventListener("click", function (ev) {
-        if (!document.getElementById("poolConfirmCheck").checked) {
-          showToast("warn", "请先勾选确认复选框");
+      // 全局快捷键（焦点在输入框时禁用 1-4 与 r）
+      document.addEventListener("keydown", function (ev) {
+        if (ev.key === "Escape") {
+          closeAllModals();
           return;
         }
-        withButtonLock(ev.currentTarget, async function () {
-          const req = collectPoolRequest(true);
-          const r = await apiRequest("POST", "/api/v1/storage/pools/create", req, true);
-          const out = document.getElementById("poolPlanOut");
-          out.style.display = "block";
-          if (!r.ok) {
-            out.textContent = r.error;
-            showToast("err", r.error);
-            return;
-          }
-          out.textContent = JSON.stringify(r.data, null, 2);
-          document.getElementById("poolConfirmCheck").checked = false;
-          appState.planReady = false;
-          updateCreateButtonState();
-          showToast("ok", "存储池 " + req.name + " 创建请求已执行");
-          await loadStoragePools();
-        });
+        const tag = (document.activeElement && document.activeElement.tagName || "").toLowerCase();
+        if (tag === "input" || tag === "textarea" || tag === "select") return;
+        if (ev.key >= "1" && ev.key <= "4") {
+          switchTab(TAB_ORDER[parseInt(ev.key, 10) - 1]);
+        } else if (ev.key === "r" || ev.key === "R") {
+          refreshAll();
+        }
       });
 
-      // 共享预览与应用
-      document.getElementById("sharesRefreshBtn").addEventListener("click", loadSharesPreview);
-      document.getElementById("sharesApplyBtn").addEventListener("click", function (ev) {
-        if (!window.confirm("确定应用当前 SMB / NFS 共享托管配置并重载服务吗？")) return;
-        withButtonLock(ev.currentTarget, async function () {
-          const r = await apiRequest("POST", "/api/v1/storage/shares/apply", {}, true);
-          if (!r.ok) { showToast("err", r.error); return; }
-          showToast("ok", "SMB / NFS 共享托管配置已应用");
-          await loadSharesPreview();
-        });
-      });
-
+      try { applyTheme(localStorage.getItem(THEME_KEY) || "dark"); } catch (_) { applyTheme("dark"); }
       refreshAll();
     })();
   </script>

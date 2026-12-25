@@ -21,15 +21,17 @@ func TestEmbeddedUISecurityAndStructure(t *testing.T) {
 		}
 	}
 
-	// 3. 严格防 XSS 与存储安全红线
+	// 3. 严格防 XSS 与禁止原生 alert/confirm（允许 localStorage 仅用于主题记忆，严禁 Token 写入 localStorage）
 	forbiddenAPIs := []string{
 		"innerHTML",
 		"outerHTML",
 		"insertAdjacentHTML",
 		"document.write",
-		"localStorage",
 		"eval(",
 		"onclick=",
+		"window.confirm(",
+		"window.alert(",
+		"localStorage.setItem(TOKEN_KEY",
 	}
 	for _, bad := range forbiddenAPIs {
 		if strings.Contains(html, bad) {
@@ -37,7 +39,7 @@ func TestEmbeddedUISecurityAndStructure(t *testing.T) {
 		}
 	}
 
-	// 4. 必需安全机制与 4 个 Tab 结构校验
+	// 4. 必需安全机制、4 个 Tab、Zinc/Slate 主题、5 阶段条、暗色日志终端、二次确认弹窗与历史表校验
 	requiredTokens := []string{
 		"sessionStorage",
 		"textContent",
@@ -45,8 +47,15 @@ func TestEmbeddedUISecurityAndStructure(t *testing.T) {
 		"PENDING_CONFIRM",
 		`id="tab-overview"`,
 		`id="tab-network"`,
-		`id="tab-compute"`,
 		`id="tab-storage"`,
+		`id="tab-compute"`,
+		`id="themeToggleBtn"`,
+		`id="badgeAdapterMode"`,
+		`class="stage-bar"`,
+		`class="log-terminal"`,
+		`role="dialog"`,
+		`aria-modal="true"`,
+		`id="historyTableBox"`,
 		"/api/v1/network/preview",
 		"/api/v1/network/apply",
 		"/api/v1/network/blink",
@@ -60,6 +69,14 @@ func TestEmbeddedUISecurityAndStructure(t *testing.T) {
 		"/api/v1/health/probe",
 		"/api/v1/diagnostics/bundle",
 		"/api/v1/compute/pve/plan",
+		"/api/v1/openwrt/builder/precheck",
+		"/api/v1/openwrt/builder/whitelist",
+		"/api/v1/openwrt/builder/preview-init",
+		"/api/v1/openwrt/builder/preview-config",
+		"/api/v1/openwrt/builder/build",
+		"/api/v1/openwrt/builder/cache/clean",
+		"/api/v1/openwrt/builder/report/markdown",
+		"/api/v1/openwrt/builder/swap",
 	}
 	for _, req := range requiredTokens {
 		if !strings.Contains(html, req) {

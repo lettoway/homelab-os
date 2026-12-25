@@ -18,6 +18,7 @@ import (
 	"github.com/lettoway/homelab-os/internal/mod/compute"
 	"github.com/lettoway/homelab-os/internal/mod/hardware"
 	"github.com/lettoway/homelab-os/internal/mod/network"
+	"github.com/lettoway/homelab-os/internal/mod/openwrtbuilder"
 	"github.com/lettoway/homelab-os/internal/mod/pveimport"
 	"github.com/lettoway/homelab-os/internal/mod/storage"
 )
@@ -33,24 +34,26 @@ type ServerOptions struct {
 	OpenWrt      compute.OpenWrtEngine
 	Compose      compute.ComposeEngine
 	Network      network.Manager
-	Orchestrator *compute.BootOrchestrator
-	Storage      *storage.Service
+	Orchestrator   *compute.BootOrchestrator
+	Storage        *storage.Service
+	OpenWrtBuilder *openwrtbuilder.Service
 }
 
 // Server 封装控制面 HTTP REST API 处理器与内嵌控制台。
 type Server struct {
-	txManager    *state.TxManager
-	adapter      osadapter.OSAdapter
-	adapterMode  osadapter.AdapterMode
-	dryRun       bool
-	authToken    string
-	prober       hardware.Prober
-	openwrt      compute.OpenWrtEngine
-	compose      compute.ComposeEngine
-	network      network.Manager
-	orchestrator *compute.BootOrchestrator
-	storage      *storage.Service
-	mux          *http.ServeMux
+	txManager      *state.TxManager
+	adapter        osadapter.OSAdapter
+	adapterMode    osadapter.AdapterMode
+	dryRun         bool
+	authToken      string
+	prober         hardware.Prober
+	openwrt        compute.OpenWrtEngine
+	compose        compute.ComposeEngine
+	network        network.Manager
+	orchestrator   *compute.BootOrchestrator
+	storage        *storage.Service
+	openwrtBuilder *openwrtbuilder.Service
+	mux            *http.ServeMux
 }
 
 // NewServer 保持 Phase 0 签名兼容，创建默认配置的 API Server。
@@ -110,19 +113,29 @@ func NewServerWithOptions(opts ServerOptions) *Server {
 		}
 	}
 
+	owBuilder := opts.OpenWrtBuilder
+	if owBuilder == nil {
+		builderRoot := "/var/lib/homelab-os/openwrt-builder"
+		if stateDir != "" {
+			builderRoot = stdpath.Join(strings.ReplaceAll(strings.TrimRight(stateDir, "/\\"), "\\", "/"), "openwrt-builder")
+		}
+		owBuilder = openwrtbuilder.NewService(builderRoot, adapterMode)
+	}
+
 	s := &Server{
-		txManager:    opts.TxManager,
-		adapter:      adapter,
-		adapterMode:  adapterMode,
-		dryRun:       opts.DryRun,
-		authToken:    strings.TrimSpace(opts.AuthToken),
-		prober:       prober,
-		openwrt:      ow,
-		compose:      cp,
-		network:      netMgr,
-		orchestrator: orch,
-		storage:      stor,
-		mux:          http.NewServeMux(),
+		txManager:      opts.TxManager,
+		adapter:        adapter,
+		adapterMode:    adapterMode,
+		dryRun:         opts.DryRun,
+		authToken:      strings.TrimSpace(opts.AuthToken),
+		prober:         prober,
+		openwrt:        ow,
+		compose:        cp,
+		network:        netMgr,
+		orchestrator:   orch,
+		storage:        stor,
+		openwrtBuilder: owBuilder,
+		mux:            http.NewServeMux(),
 	}
 	s.registerRoutes()
 	return s
@@ -242,6 +255,9 @@ func (s *Server) registerRoutes() {
 
 	// beta.1：一键导出脱敏诊断包（Go 原生 tar.gz，受鉴权与回环/Unix Socket 边界保护）
 	s.mux.HandleFunc("GET /api/v1/diagnostics/bundle", s.handleDiagnosticsBundle)
+
+	// beta.2：OpenWrt 编译闭环与两级换盘门禁 API
+	s.registerOpenWrtBuilderRoutes()
 }
 
 type healthzResponse struct {
@@ -433,14 +449,43 @@ func (s *Server) handleHardwareDisks(w http.ResponseWriter, r *http.Request) {
 // --- OpenWrt KVM 接口 ---
 
 type openWrtImportRequest struct {
-	SourcePath string `json:"source_path"`
+	SourcePath     string `json:"source_path"`
+	Source         string `json:"source,omitempty"`
+	BuilderJobID   string `json:"builder_job_id,omitempty"`
+	ArtifactName   string `json:"artifact_name,omitempty"`
+	ExpectedSHA256 string `json:"expected_sha256,omitempty"`
+	BIOSMode       string `json:"bios_mode,omitempty"`
+	ExpectedFormat string `json:"expected_format,omitempty"`
 }
 
 func (s *Server) handleOpenWrtImport(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, maxBuilderBodyBytes)
 	defer r.Body.Close()
 	var req openWrtImportRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "解析导入请求失败: "+err.Error())
+		return
+	}
+
+	// beta.2: builder -> import 受控引用（4 道安全护栏，仅停在 READY_FOR_DEPLOY，不自动 deploy）
+	if strings.EqualFold(strings.TrimSpace(req.Source), "builder") {
+		res, err := s.openwrtBuilder.VerifyBuilderArtifactForImport(openwrtbuilder.BuilderImportRequest{
+			Source:         "builder",
+			BuilderJobID:   req.BuilderJobID,
+			ArtifactName:   req.ArtifactName,
+			ExpectedSHA256: req.ExpectedSHA256,
+			BIOSMode:       req.BIOSMode,
+			ExpectedFormat: req.ExpectedFormat,
+		})
+		if err != nil {
+			if errors.Is(err, openwrtbuilder.ErrArtifactPathEscape) {
+				writeError(w, http.StatusForbidden, err.Error())
+				return
+			}
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, res)
 		return
 	}
 

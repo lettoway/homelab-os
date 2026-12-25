@@ -218,8 +218,9 @@ jobs:
           # 1. /healthz 免鉴权返回 200
           curl -sf http://127.0.0.1:18080/healthz | grep -q '"status":"ok"'
 
-          # 2. / 免鉴权返回内嵌 HTML 控制台
-          curl -sf http://127.0.0.1:18080/ | grep -q 'Homelab OS'
+          # 2. / 免鉴权返回内嵌 HTML 控制台（先落盘再 grep 避免 pipefail 下 grep -q 提前断管触发 curl exit 23）
+          curl -sf http://127.0.0.1:18080/ -o "$TMP_DIR/ui.html"
+          grep -q 'Homelab OS' "$TMP_DIR/ui.html"
 
           # 3. /api/v1/hardware/inventory 无 Token 返回 401
           HTTP_CODE="$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18080/api/v1/hardware/inventory)"

@@ -187,9 +187,11 @@ jobs:
           mkdir -p "$TMP_DIR/state" "$TMP_DIR/net"
           trap 'kill "${PID:-0}" 2>/dev/null || true; rm -rf "$TMP_DIR"' EXIT
 
-          # 同时编译 homelabd 与 rescue-tui
+          # 同时编译 homelabd、rescue-tui 与 homelab-install
           go build -o "$TMP_DIR/homelabd" ./cmd/homelabd
           go build -o "$TMP_DIR/rescue-tui" ./cmd/rescue-tui
+          go build -o "$TMP_DIR/homelab-install" ./cmd/homelab-install
+          "$TMP_DIR/homelab-install" --help >/dev/null 2>&1 || true
 
           # 0. rescue-tui 无特权离线冒烟测试（homelabd 未启动时进入离线救援模式且退出码为 0）
           "$TMP_DIR/rescue-tui" \

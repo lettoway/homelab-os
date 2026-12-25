@@ -178,6 +178,7 @@
       <span id="badgeStatus" class="badge badge-info">status: -</span>
       <span id="badgeRev" class="badge badge-info">rev: -</span>
       <span id="badgeTx" class="badge badge-info">tx: -</span>
+      <span id="badgeAdapterMode" class="badge badge-info">mode: -</span>
       <span id="badgeDryRun" class="badge badge-warn" style="display:none">DRY-RUN</span>
       <span id="badgeSafeMode" class="badge badge-err" style="display:none">SAFE-MODE</span>
     </div>
@@ -186,6 +187,7 @@
       <button id="saveTokenBtn" type="button">保存并刷新</button>
       <button id="clearTokenBtn" type="button" class="secondary">清除</button>
       <button id="refreshAllBtn" type="button" class="secondary">刷新全部</button>
+      <button id="diagExportBtn" type="button" class="secondary">导出脱敏诊断包</button>
     </div>
   </header>
 
@@ -216,6 +218,12 @@
   <main>
     <!-- Tab 1: 概览与硬件 -->
     <section id="tab-overview" class="tab-panel active">
+      <div class="card">
+        <h2>统一健康探测与安全护栏 (/api/v1/health/probe)</h2>
+        <div id="healthProbeSummary" class="muted">加载中...</div>
+        <div id="healthProbeDetails"></div>
+      </div>
+
       <div class="grid">
         <div class="card">
           <h2>声明式状态 (/api/v1/state)</h2>
@@ -286,6 +294,19 @@
           <div id="composeListBox"></div>
           <pre id="composeStatusOut" style="display:none"></pre>
         </div>
+      </div>
+
+      <div class="card">
+        <h2>PVE 虚拟机配置只读迁移预检 (/api/v1/compute/pve/plan)</h2>
+        <div class="field">
+          <label for="pveConfInput">粘贴 PVE /etc/pve/qemu-server/&lt;vmid&gt;.conf 原文（仅只读解析与冲突预检，绝不修改源 VM）</label>
+          <textarea id="pveConfInput" rows="5" placeholder="name: openwrt-vm&#10;cores: 2&#10;memory: 1024&#10;virtio0: local-lvm:vm-101-disk-0&#10;net0: virtio=BC:24:11:AA:BB:CC,bridge=vmbr0" style="background:var(--bg);border:1px solid var(--border);color:var(--text);padding:8px;border-radius:6px;font-family:monospace;font-size:12px;"></textarea>
+        </div>
+        <div class="row-actions" style="margin-top:8px">
+          <button id="pvePlanBtn" type="button" class="secondary">生成只读迁移预检</button>
+        </div>
+        <div id="pvePlanSummary" class="muted" style="margin-top:8px"></div>
+        <pre id="pvePlanOut" style="display:none"></pre>
       </div>
     </section>
 
@@ -967,10 +988,80 @@
           loadNetworkPreview(),
           loadOpenWrtStatus(),
           loadComposeList(),
+          loadHealthProbe(),
           loadStorageDisks(),
           loadStoragePools(),
           loadSharesPreview()
         ]);
+      }
+
+      async function loadHealthProbe() {
+        const sumEl = document.getElementById("healthProbeSummary");
+        const box = document.getElementById("healthProbeDetails");
+        const modeBadge = document.getElementById("badgeAdapterMode");
+        clearNode(box);
+        const r = await apiRequest("GET", "/api/v1/health/probe");
+        if (!r.ok) {
+          sumEl.textContent = "加载健康探测失败：" + r.error;
+          return;
+        }
+        const d = r.data || {};
+        const mode = d.adapter_mode || "dry-run";
+        modeBadge.textContent = "mode: " + mode;
+        modeBadge.className = "badge " + (mode === "real" ? "badge-warn" : "badge-info");
+
+        const cc = d.commit_confirm || {};
+        const sd = d.storage_disks || {};
+        const mg = d.management_guard || {};
+        const lastEv = cc.last_tx_event ? (cc.last_tx_event.outcome + " (" + (cc.last_tx_event.tx_id || "-") + ")") : "无历史回滚/提交记录";
+        sumEl.textContent = "总体状态: " + (d.status || "-") + " | 执行模式: " + mode + " | 磁盘: " + (sd.disk_count || 0) + " (受保护 OS 盘: " + (sd.os_disk_count || 0) + ") | 最近事务事件: " + lastEv;
+
+        const tbl = el("table");
+        const tbody = el("tbody");
+        const rows = [
+          ["Commit-Confirm 状态", (cc.tx_state || "IDLE") + (cc.active_tx ? " (tx_id=" + cc.active_tx.tx_id + ")" : "")],
+          ["受保护管理网口", ((mg.protected_ifaces || []).join(", ") || "未探测到")],
+          ["受保护管理 PCIe", ((mg.protected_pcis || []).join(", ") || "未探测到（fail-closed 保护激活）")],
+          ["OpenWrt / libvirt", (d.libvirt_openwrt && (d.libvirt_openwrt.vm_state || d.libvirt_openwrt.error)) || "-"],
+          ["核心网桥 br-lan", (d.network_bridge && (d.network_bridge.status + (d.network_bridge.error ? " - " + d.network_bridge.error : ""))) || "-"]
+        ];
+        rows.forEach(function (pair) {
+          const tr = el("tr");
+          tr.appendChild(el("th", "", pair[0]));
+          tr.appendChild(el("td", "", pair[1]));
+          tbody.appendChild(tr);
+        });
+        tbl.appendChild(tbody);
+        box.appendChild(tbl);
+      }
+
+      async function downloadDiagnosticsBundle(btn) {
+        await withButtonLock(btn, async function () {
+          try {
+            const resp = await fetch("/api/v1/diagnostics/bundle", {
+              method: "GET",
+              headers: authHeaders(false)
+            });
+            if (!resp.ok) {
+              const txt = await resp.text();
+              showToast("err", formatStatusError(resp.status, txt));
+              if (resp.status === 401) document.getElementById("tokenInput").focus();
+              return;
+            }
+            const blob = await resp.blob();
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement("a");
+            a.href = url;
+            a.download = "homelab-diagnostics.tar.gz";
+            document.body.appendChild(a);
+            a.click();
+            document.body.removeChild(a);
+            URL.revokeObjectURL(url);
+            showToast("ok", "已导出脱敏诊断包 homelab-diagnostics.tar.gz");
+          } catch (err) {
+            showToast("err", "导出诊断包失败：" + err.message);
+          }
+        });
       }
 
       // 绑定 Tab 切换
@@ -1005,6 +1096,32 @@
         refreshAll();
       });
       document.getElementById("refreshAllBtn").addEventListener("click", refreshAll);
+      document.getElementById("diagExportBtn").addEventListener("click", function (ev) {
+        downloadDiagnosticsBundle(ev.currentTarget);
+      });
+      document.getElementById("pvePlanBtn").addEventListener("click", function (ev) {
+        withButtonLock(ev.currentTarget, async function () {
+          const confText = document.getElementById("pveConfInput").value.trim();
+          const sumEl = document.getElementById("pvePlanSummary");
+          const out = document.getElementById("pvePlanOut");
+          if (!confText) {
+            showToast("warn", "请先粘贴 PVE .conf 原文");
+            return;
+          }
+          const r = await apiRequest("POST", "/api/v1/compute/pve/plan", { conf: confText }, true);
+          out.style.display = "block";
+          if (!r.ok) {
+            sumEl.textContent = "预检失败：" + r.error;
+            out.textContent = r.error;
+            showToast("err", r.error);
+            return;
+          }
+          const p = r.data || {};
+          sumEl.textContent = (p.blocked ? "已阻断 (fail-closed)：" + (p.blocking_reasons || []).join("; ") : "预检通过（只读）") + " | 缺失网桥: " + ((p.missing_bridges || []).join(", ") || "无");
+          out.textContent = JSON.stringify(p, null, 2);
+          showToast(p.blocked ? "warn" : "ok", p.blocked ? "PVE 迁移预检触发高危冲突阻断" : "PVE 只读迁移预检完成");
+        });
+      });
       document.getElementById("toastCloseBtn").addEventListener("click", hideToast);
 
       // 活跃事务 Confirm / Rollback

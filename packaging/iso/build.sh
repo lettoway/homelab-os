@@ -110,6 +110,7 @@ REQUIRED_FILES=(
   "${SCRIPT_DIR}/config/hooks/live/099-cleanup.hook.chroot"
   "${REPO_ROOT}/cmd/homelabd/main.go"
   "${REPO_ROOT}/cmd/rescue-tui/main.go"
+  "${REPO_ROOT}/cmd/homelab-install/main.go"
 )
 
 for req in "${REQUIRED_FILES[@]}"; do
@@ -135,6 +136,7 @@ echo "Output ISO   : ${ISO_NAME}"
 echo "Artifacts    : ${ISO_NAME}, SHA256SUMS, build-manifest.txt"
 echo "Binary Inject: config/includes.chroot/usr/local/bin/homelabd (0755)"
 echo "               config/includes.chroot/usr/local/bin/rescue-tui (0755)"
+echo "               config/includes.chroot/usr/local/bin/homelab-install (0755)"
 echo "--- 预置包清单摘要 ---"
 for plist in "${SCRIPT_DIR}"/config/package-lists/*.list.chroot; do
   pkg_count="$(grep -Ev '^\s*(#|$)' "${plist}" | wc -l | tr -d ' ')"
@@ -177,22 +179,24 @@ chmod 0755 "${WORK_DIR}"/config/hooks/live/*.hook.chroot
 BIN_TARGET_DIR="${WORK_DIR}/config/includes.chroot/usr/local/bin"
 mkdir -p "${BIN_TARGET_DIR}"
 
-if [[ -n "${HOMELAB_PREBUILT_BIN_DIR:-}" && -f "${HOMELAB_PREBUILT_BIN_DIR}/homelabd" && -f "${HOMELAB_PREBUILT_BIN_DIR}/rescue-tui" ]]; then
+if [[ -n "${HOMELAB_PREBUILT_BIN_DIR:-}" && -f "${HOMELAB_PREBUILT_BIN_DIR}/homelabd" && -f "${HOMELAB_PREBUILT_BIN_DIR}/rescue-tui" && -f "${HOMELAB_PREBUILT_BIN_DIR}/homelab-install" ]]; then
   echo "[信息] 复用预编译二进制目录: ${HOMELAB_PREBUILT_BIN_DIR}"
   install -m 0755 "${HOMELAB_PREBUILT_BIN_DIR}/homelabd" "${BIN_TARGET_DIR}/homelabd"
   install -m 0755 "${HOMELAB_PREBUILT_BIN_DIR}/rescue-tui" "${BIN_TARGET_DIR}/rescue-tui"
+  install -m 0755 "${HOMELAB_PREBUILT_BIN_DIR}/homelab-install" "${BIN_TARGET_DIR}/homelab-install"
 else
   if ! command -v go >/dev/null 2>&1; then
     echo "[错误] 未找到 Go 编译器且未提供 HOMELAB_PREBUILT_BIN_DIR。" >&2
     exit 1
   fi
-  echo "[信息] 交叉编译静态双二进制 (GOOS=linux GOARCH=${ARCH})..."
+  echo "[信息] 交叉编译静态三二进制 (GOOS=linux GOARCH=${ARCH})..."
   (
     cd "${REPO_ROOT}"
     CGO_ENABLED=0 GOOS=linux GOARCH="${ARCH}" go build -trimpath -ldflags="-s -w" -o "${BIN_TARGET_DIR}/homelabd" ./cmd/homelabd
     CGO_ENABLED=0 GOOS=linux GOARCH="${ARCH}" go build -trimpath -ldflags="-s -w" -o "${BIN_TARGET_DIR}/rescue-tui" ./cmd/rescue-tui
+    CGO_ENABLED=0 GOOS=linux GOARCH="${ARCH}" go build -trimpath -ldflags="-s -w" -o "${BIN_TARGET_DIR}/homelab-install" ./cmd/homelab-install
   )
-  chmod 0755 "${BIN_TARGET_DIR}/homelabd" "${BIN_TARGET_DIR}/rescue-tui"
+  chmod 0755 "${BIN_TARGET_DIR}/homelabd" "${BIN_TARGET_DIR}/rescue-tui" "${BIN_TARGET_DIR}/homelab-install"
 fi
 
 # 4. 在隔离目录中执行 live-build

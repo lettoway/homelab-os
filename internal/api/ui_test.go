@@ -57,6 +57,9 @@ func TestEmbeddedUISecurityAndStructure(t *testing.T) {
 		"/api/v1/storage/shares/apply",
 		"/api/v1/compute/openwrt/import",
 		"/api/v1/compute/orchestrator/status",
+		"/api/v1/health/probe",
+		"/api/v1/diagnostics/bundle",
+		"/api/v1/compute/pve/plan",
 	}
 	for _, req := range requiredTokens {
 		if !strings.Contains(html, req) {

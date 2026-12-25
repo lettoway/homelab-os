@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
@@ -238,6 +239,9 @@ func (s *Server) registerRoutes() {
 
 	// alpha.3：PVE 虚拟机配置只读迁移解析与预检（严禁修改源 VM）
 	s.mux.HandleFunc("POST /api/v1/compute/pve/plan", s.handlePVEPlan)
+
+	// beta.1：一键导出脱敏诊断包（Go 原生 tar.gz，受鉴权与回环/Unix Socket 边界保护）
+	s.mux.HandleFunc("GET /api/v1/diagnostics/bundle", s.handleDiagnosticsBundle)
 }
 
 type healthzResponse struct {
@@ -860,8 +864,7 @@ func (s *Server) handleStorageSharesApply(w http.ResponseWriter, r *http.Request
 	writeJSON(w, http.StatusOK, prev)
 }
 
-func (s *Server) handleHealthProbe(w http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
+func (s *Server) buildHealthProbePayload(ctx context.Context) map[string]any {
 	overall := "ok"
 
 	// 1. libvirt & OpenWrt VM 存活状态
@@ -919,14 +922,29 @@ func (s *Server) handleHealthProbe(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	writeJSON(w, http.StatusOK, map[string]any{
-		"status":          overall,
-		"adapter_mode":    string(s.adapterMode),
-		"libvirt_openwrt": owProbe,
-		"network_bridge":  bridgeProbe,
-		"storage_disks":   diskProbe,
-		"commit_confirm":  txProbe,
-	})
+	// 5. 宿主机管理网口防误切保护摘要
+	mgmtProbe := map[string]any{"status": "ok"}
+	if snap, err := network.ProbeActiveManagementInterfaces(ctx, s.adapter); err != nil {
+		mgmtProbe["status"] = "degraded"
+		mgmtProbe["error"] = err.Error()
+	} else {
+		mgmtProbe["protected_ifaces"] = snap.ProtectedIfaces
+		mgmtProbe["protected_pcis"] = snap.ProtectedPCIs
+	}
+
+	return map[string]any{
+		"status":           overall,
+		"adapter_mode":     string(s.adapterMode),
+		"libvirt_openwrt":  owProbe,
+		"network_bridge":   bridgeProbe,
+		"storage_disks":    diskProbe,
+		"commit_confirm":   txProbe,
+		"management_guard": mgmtProbe,
+	}
+}
+
+func (s *Server) handleHealthProbe(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, s.buildHealthProbePayload(r.Context()))
 }
 
 type pvePlanRequest struct {

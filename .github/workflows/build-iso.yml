@@ -35,7 +35,7 @@ permissions:
 
 jobs:
   build-binaries:
-    name: Build Linux Static Binaries (homelabd & rescue-tui)
+    name: Build Linux Static Binaries (homelabd, rescue-tui & homelab-install)
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.meta.outputs.version }}
@@ -66,12 +66,13 @@ jobs:
           go-version-file: go.mod
           cache: true
 
-      - name: 交叉编译静态双二进制 (amd64)
+      - name: 交叉编译静态三二进制 (amd64)
         run: |
           mkdir -p dist/bin
           CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o dist/bin/homelabd ./cmd/homelabd
           CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o dist/bin/rescue-tui ./cmd/rescue-tui
-          chmod 0755 dist/bin/homelabd dist/bin/rescue-tui
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o dist/bin/homelab-install ./cmd/homelab-install
+          chmod 0755 dist/bin/homelabd dist/bin/rescue-tui dist/bin/homelab-install
 
       - name: 上传静态二进制 Artifact
         uses: actions/upload-artifact@v7

@@ -250,16 +250,34 @@ func (r *RescueRunner) RunInteractive(ctx context.Context, in io.Reader) error {
 	}
 }
 
+// buildRescueAdapter 按显式 --mode 参数构造执行器（对齐 homelabd：默认 dry-run，非法值直接报错）。
+func buildRescueAdapter(modeFlag string, logger *slog.Logger) (osadapter.OSAdapter, osadapter.AdapterMode, error) {
+	mode, err := osadapter.ParseAdapterMode(modeFlag)
+	if err != nil {
+		return nil, "", err
+	}
+	if mode == osadapter.ModeReal {
+		return osadapter.NewRealAdapter(logger), mode, nil
+	}
+	return osadapter.NewDryRunAdapter(logger), mode, nil
+}
+
 func main() {
 	var (
 		stateDir   = flag.String("state-dir", "/var/lib/homelab-os", "运行时状态根目录")
 		networkDir = flag.String("network-dir", network.DefaultNetworkdDir, "systemd-networkd 配置目录")
 		unixSocket = flag.String("unix-socket", "/run/homelab-os/homelabd.sock", "homelabd 本机 Unix Socket 路径")
+		modeFlag   = flag.String("mode", "dry-run", "宿主机执行器运行模式：dry-run（默认安全模式）或 real（显式真执行模式）")
 		action     = flag.String("action", "", "非交互救援动作: status | rollback-snapshot | reset-network | clear-passthrough | safe-reset")
 	)
 	flag.Parse()
 
-	adapter := osadapter.NewDryRunAdapter(slog.New(slog.NewTextHandler(os.Stderr, nil)))
+	logger := slog.New(slog.NewTextHandler(os.Stderr, nil))
+	adapter, _, err := buildRescueAdapter(*modeFlag, logger)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "启动参数 --mode 非法: %v\n", err)
+		os.Exit(1)
+	}
 	runner := NewRescueRunner(*stateDir, *networkDir, *unixSocket, adapter, os.Stdout)
 
 	ctx := context.Background()

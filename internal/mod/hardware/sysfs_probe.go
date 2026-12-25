@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	stdpath "path"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strconv"
@@ -94,10 +95,8 @@ func (p *SysfsProber) ProbeNICs(ctx context.Context, adapter osadapter.OSAdapter
 			}
 		}
 
-		// 通过 /sys/class/net/<name>/device 软链接末段提取 pci_addr
-		if devTarget, linkErr := adapter.ReadLink(stdpath.Join(baseDir, "device")); linkErr == nil && devTarget != "" {
-			nic.PCIAddr = linkBase(devTarget)
-		}
+		// 通过 /sys/class/net/<name>/device 逐级向上解析标准 PCI BDF（兼容物理网卡直连与 virtio 嵌套总线）
+		nic.PCIAddr = ResolvePCIBDF(adapter, stdpath.Join(baseDir, "device"))
 		// 通过 /sys/class/net/<name>/device/driver 软链接末段提取 driver
 		if drvTarget, linkErr := adapter.ReadLink(stdpath.Join(baseDir, "device", "driver")); linkErr == nil && drvTarget != "" {
 			nic.Driver = linkBase(drvTarget)
@@ -404,6 +403,58 @@ func linkBase(target string) string {
 	slash := strings.ReplaceAll(strings.TrimSpace(target), "\\", "/")
 	slash = strings.TrimRight(slash, "/")
 	return stdpath.Base(slash)
+}
+
+var pciBDFRegex = regexp.MustCompile(`^[0-9a-fA-F]{4}:[0-9a-fA-F]{2}:[0-9a-fA-F]{2}\.[0-7]$`)
+
+// ExtractPCIBDFFromPath 从任意设备路径中逐级向上查找第一个匹配标准 PCI BDF 的路径段（小写）。
+// 兼容物理网卡直连路径（如 ".../0000:01:00.0"）与 virtio 等嵌套总线路径（如 ".../0000:06:12.0/virtio1"）。
+func ExtractPCIBDFFromPath(rawPath string) string {
+	p := strings.ReplaceAll(strings.TrimSpace(rawPath), "\\", "/")
+	p = strings.TrimRight(p, "/")
+	if p == "" {
+		return ""
+	}
+	for {
+		base := stdpath.Base(p)
+		if pciBDFRegex.MatchString(base) {
+			return strings.ToLower(base)
+		}
+		parent := stdpath.Dir(p)
+		if parent == p || parent == "." || parent == "/" || parent == "" {
+			break
+		}
+		p = parent
+	}
+	return ""
+}
+
+// ResolvePCIBDF 解析 sysfs 网卡 device 路径对应的标准 PCI BDF：
+// 1. 先通过 adapter.ReadLink 读取软链接目标并向上提取 BDF（支持物理网卡直连与 MockAdapter 嵌套路径）；
+// 2. 若未命中（如真实 Linux virtio 网卡的相对链接 "../../../virtio1"），使用 filepath.EvalSymlinks 获取真实规范路径后逐级向上查找；
+// 3. 若仍未命中，尝试读取父目录（/sys/class/net/<iface>）软链接；
+// 4. 若均找不到合法 BDF，返回空字符串以保持 fail-closed 行为。
+func ResolvePCIBDF(adapter osadapter.OSAdapter, deviceLinkPath string) string {
+	if adapter != nil {
+		if target, err := adapter.ReadLink(deviceLinkPath); err == nil && target != "" {
+			if bdf := ExtractPCIBDFFromPath(target); bdf != "" {
+				return bdf
+			}
+		}
+	}
+	if resolved, err := filepath.EvalSymlinks(deviceLinkPath); err == nil && resolved != "" {
+		if bdf := ExtractPCIBDFFromPath(resolved); bdf != "" {
+			return bdf
+		}
+	}
+	if adapter != nil {
+		if parentTarget, err := adapter.ReadLink(stdpath.Dir(deviceLinkPath)); err == nil && parentTarget != "" {
+			if bdf := ExtractPCIBDFFromPath(parentTarget); bdf != "" {
+				return bdf
+			}
+		}
+	}
+	return ""
 }
 
 func firstNonEmpty(vals ...string) string {

@@ -155,3 +155,43 @@ func TestPlanMigrationHostPCIManagementConflictFailClosed(t *testing.T) {
 		t.Fatalf("hostpci0 (02:00.0 -> 0000:02:00.0) 命中宿主机管理口必须 fail-closed 阻断: %+v", plan)
 	}
 }
+
+func TestPlanMigrationVirtioNestedPCIManagementConflict(t *testing.T) {
+	// 1. 模拟 QEMU/PVE virtio 嵌套总线路径 .../0000:06:12.0/virtio1，传入 hostpci0: 0000:06:12.0 必须命中管理口冲突阻断
+	mock := osadapter.NewMockAdapter()
+	_ = mock.WriteFileAtomic("/proc/net/route", []byte("Iface\tDestination\tGateway\nens18\t00000000\t0105A8C0\n"), 0o644)
+	mock.InjectCommandResult("ip", osadapter.CommandResult{
+		Stdout: "2: ens18    inet 192.168.5.18/24 brd 192.168.5.255 scope global ens18\n",
+	})
+	mock.SetDir("/sys/class/net", []string{"ens18", "lo"})
+	mock.SetSymlink("/sys/class/net/ens18/device", "../../../devices/pci0000:00/0000:00:1e.0/0000:06:12.0/virtio1")
+
+	inv, err := hardware.Probe(context.Background(), mock)
+	if err != nil {
+		t.Fatalf("hardware.Probe 失败: %v", err)
+	}
+	if len(inv.NICs) != 1 || inv.NICs[0].PCIAddr != "0000:06:12.0" {
+		t.Fatalf("virtio 嵌套路径应准确解析为 0000:06:12.0，实际: %+v", inv.NICs)
+	}
+
+	virtioConflictConf := "name: virtio-conflict\ncores: 2\nmemory: 1024\nhostpci0: 0000:06:12.0\n"
+	plan, err := PlanMigration(context.Background(), mock, virtioConflictConf, inv, []string{"br-lan"})
+	if err != nil {
+		t.Fatalf("PlanMigration 失败: %v", err)
+	}
+	if !plan.Blocked || len(plan.BlockingReasons) == 0 {
+		t.Fatalf("virtio 嵌套管理口 0000:06:12.0 必须触发 fail-closed 阻断: %+v", plan)
+	}
+
+	// 2. 若嵌套路径不含任何合法 PCI BDF，则保持 fail-closed 阻断（绝不放行）
+	mockNoBDF := osadapter.NewMockAdapter()
+	_ = mockNoBDF.WriteFileAtomic("/proc/net/route", []byte("Iface\tDestination\tGateway\nens18\t00000000\t0105A8C0\n"), 0o644)
+	mockNoBDF.SetSymlink("/sys/class/net/ens18/device", "../../../virtio1")
+	plan2, err := PlanMigration(context.Background(), mockNoBDF, "name: unknown-bdf\ncores: 2\nmemory: 1024\nhostpci0: 0000:07:00.0\n", nil, nil)
+	if err != nil {
+		t.Fatalf("PlanMigration 失败: %v", err)
+	}
+	if !plan2.Blocked {
+		t.Fatalf("管理口找不到合法 BDF 时必须 fail-closed 阻断: %+v", plan2)
+	}
+}

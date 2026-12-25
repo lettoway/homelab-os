@@ -94,16 +94,13 @@ func ProbeActiveManagementInterfaces(ctx context.Context, adapter osadapter.OSAd
 		}
 	}
 
-	// 4. 映射受保护物理网口至小写 PCIe 地址
+	// 4. 映射受保护物理网口至小写 PCIe 地址（兼容物理网卡与 virtio 等嵌套总线，找不到合法 BDF 时不填入无效名称以保持 fail-closed）
 	protectedPCISet := make(map[string]struct{})
 	for name := range protectedIfaceSet {
 		snap.ProtectedIfaces = appendUnique(snap.ProtectedIfaces, name)
-		if linkTarget, err := adapter.ReadLink(stdpath.Join("/sys/class/net", name, "device")); err == nil && linkTarget != "" {
-			pci := strings.ToLower(stdpath.Base(strings.ReplaceAll(strings.TrimRight(linkTarget, "/\\"), "\\", "/")))
-			if pci != "" && pci != "." && pci != "/" {
-				protectedPCISet[pci] = struct{}{}
-				snap.ProtectedPCIs = appendUnique(snap.ProtectedPCIs, pci)
-			}
+		if pci := hardware.ResolvePCIBDF(adapter, stdpath.Join("/sys/class/net", name, "device")); pci != "" {
+			protectedPCISet[pci] = struct{}{}
+			snap.ProtectedPCIs = appendUnique(snap.ProtectedPCIs, pci)
 		}
 	}
 

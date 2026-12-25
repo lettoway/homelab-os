@@ -2,14 +2,18 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/lettoway/homelab-os/internal/core/osadapter"
 	"github.com/lettoway/homelab-os/internal/core/state"
+	"github.com/lettoway/homelab-os/internal/mod/network"
 )
 
 func TestBearerAuthMiddleware(t *testing.T) {
@@ -342,5 +346,92 @@ func TestHealthProbeAdapterModeAndRealModeOSDiskGuard(t *testing.T) {
 	handler.ServeHTTP(recOS, reqOS)
 	if recOS.Code != http.StatusForbidden {
 		t.Fatalf("real 模式下对 OS 盘建池必须返回 403，实际 %d: %s", recOS.Code, recOS.Body.String())
+	}
+}
+
+func TestRealModeTxApplyUsesNetworkApplyHookWithoutFalseRollback(t *testing.T) {
+	stateDir := t.TempDir()
+	netDir := t.TempDir()
+	store := state.NewStore(stateDir)
+	if err := store.SaveState(sampleState()); err != nil {
+		t.Fatalf("初始化状态失败: %v", err)
+	}
+
+	unmanagedPath := filepath.Join(netDir, "99-host-unmanaged.network")
+	if err := os.WriteFile(unmanagedPath, []byte("# UNMANAGED-KEEP"), 0o644); err != nil {
+		t.Fatalf("写入非托管网络文件失败: %v", err)
+	}
+
+	realAdapter := osadapter.NewRealAdapter(nil)
+	realAdapter.SetAllowedWriteRoots([]string{stateDir, netDir})
+	var reloadCount int
+	realAdapter.SetCommandRunner(func(ctx context.Context, name string, args ...string) (string, string, error) {
+		if name == "networkctl" && len(args) == 1 && args[0] == "reload" {
+			reloadCount++
+			return "", "", nil
+		}
+		return "", "", nil
+	})
+
+	netMgr := network.NewNetworkdManager(netDir, realAdapter)
+	mgr, err := state.NewTxManager(state.TxManagerConfig{
+		StateDir:       stateDir,
+		Adapter:        realAdapter,
+		ConfirmTimeout: 30 * time.Second,
+		ApplyHook: func(ctx context.Context, _ osadapter.OSAdapter, candidate *state.State) error {
+			_, applyErr := netMgr.ApplyManagedFiles(ctx, candidate)
+			return applyErr
+		},
+		RollbackHook: func(ctx context.Context, _ osadapter.OSAdapter, previous *state.State) error {
+			return netMgr.RollbackManagedFiles(ctx, previous)
+		},
+	})
+	if err != nil {
+		t.Fatalf("创建 TxManager 失败: %v", err)
+	}
+
+	srv := NewServerWithOptions(ServerOptions{
+		TxManager:   mgr,
+		Adapter:     realAdapter,
+		AdapterMode: osadapter.ModeReal,
+		DryRun:      false,
+	})
+	handler := srv.Handler()
+
+	// 1. 提交候选配置，确认 real 模式下走受控 ApplyHook 成功进入 PENDING_CONFIRM（绝不因 homelab-apply 触发误回滚）
+	candidateBody := `{"schema_version":"v1","revision":2,"mode":"single_nic_side","network":{"ports":[{"name":"ens19","mac":"52:54:00:aa:bb:cc","role":"LAN_BRIDGE"}]}}`
+	recApply := httptest.NewRecorder()
+	handler.ServeHTTP(recApply, httptest.NewRequest(http.MethodPost, "/api/v1/tx/apply", strings.NewReader(candidateBody)))
+	if recApply.Code != http.StatusAccepted {
+		t.Fatalf("real 模式 /api/v1/tx/apply 应返回 202，实际 %d: %s", recApply.Code, recApply.Body.String())
+	}
+	var applyResp struct {
+		TxID  string `json:"tx_id"`
+		State string `json:"state"`
+	}
+	if err := json.Unmarshal(recApply.Body.Bytes(), &applyResp); err != nil {
+		t.Fatalf("解析 apply 响应失败: %v", err)
+	}
+	if applyResp.State != string(state.TxStatePendingConfirm) || applyResp.TxID == "" {
+		t.Fatalf("预期进入 PENDING_CONFIRM，实际: %+v", applyResp)
+	}
+	if _, err := os.Stat(filepath.Join(netDir, "50-homelab-ens19.network")); err != nil {
+		t.Fatalf("ApplyHook 应生成 50-homelab-ens19.network: %v", err)
+	}
+
+	// 2. 手动触发回滚，确认 50-homelab-ens19.network 被清理且非托管文件完好保留
+	recRb := httptest.NewRecorder()
+	handler.ServeHTTP(recRb, httptest.NewRequest(http.MethodPost, "/api/v1/tx/"+applyResp.TxID+"/rollback", nil))
+	if recRb.Code != http.StatusOK {
+		t.Fatalf("rollback 应返回 200，实际 %d: %s", recRb.Code, recRb.Body.String())
+	}
+	if _, err := os.Stat(filepath.Join(netDir, "50-homelab-ens19.network")); !os.IsNotExist(err) {
+		t.Fatalf("回滚后应移除新增的 50-homelab-ens19.network，实际 err=%v", err)
+	}
+	if data, err := os.ReadFile(unmanagedPath); err != nil || string(data) != "# UNMANAGED-KEEP" {
+		t.Fatalf("非托管网络文件必须完好保留，实际 err=%v data=%q", err, string(data))
+	}
+	if reloadCount < 2 {
+		t.Fatalf("Apply 与 Rollback 应各触发一次 networkctl reload，实际 %d 次", reloadCount)
 	}
 }

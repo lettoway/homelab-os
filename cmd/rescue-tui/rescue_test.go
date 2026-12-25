@@ -4,7 +4,10 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
+	"log/slog"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -134,5 +137,63 @@ func TestRescueStatusOfflineFallback(t *testing.T) {
 	}
 	if !strings.Contains(buf.String(), "离线救援模式") {
 		t.Fatalf("预期输出包含离线救援模式提示，实际: %s", buf.String())
+	}
+}
+
+func TestRescueModeSwitchAndRealResetNetwork(t *testing.T) {
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+
+	// 1. 默认 dry-run 模式
+	adDry, modeDry, err := buildRescueAdapter("dry-run", logger)
+	if err != nil || modeDry != osadapter.ModeDryRun || !adDry.IsDryRun() {
+		t.Fatalf("dry-run 模式构造异常: mode=%q isDryRun=%v err=%v", modeDry, adDry != nil && adDry.IsDryRun(), err)
+	}
+
+	// 2. 显式 real 模式
+	adReal, modeReal, err := buildRescueAdapter("real", logger)
+	if err != nil || modeReal != osadapter.ModeReal || adReal.IsDryRun() {
+		t.Fatalf("real 模式构造异常: mode=%q isDryRun=%v err=%v", modeReal, adReal != nil && adReal.IsDryRun(), err)
+	}
+
+	// 3. 非法 --mode 必须报错
+	if _, _, err := buildRescueAdapter("bogus", logger); err == nil {
+		t.Fatalf("非法 --mode=bogus 必须返回错误")
+	}
+
+	// 4. 受控 RealAdapter 执行 reset-network：真实删除 50-homelab-* 并保留非托管文件
+	stateDir := t.TempDir()
+	netDir := t.TempDir()
+	keepPath := filepath.Join(netDir, "99-unmanaged.network")
+	managedPath := filepath.Join(netDir, "50-homelab-br-lan.netdev")
+	if err := os.WriteFile(keepPath, []byte("# keep"), 0o644); err != nil {
+		t.Fatalf("写入非托管文件失败: %v", err)
+	}
+	if err := os.WriteFile(managedPath, []byte("[NetDev]\nName=br-lan\nKind=bridge\n"), 0o644); err != nil {
+		t.Fatalf("写入托管文件失败: %v", err)
+	}
+
+	realAd := adReal.(*osadapter.RealAdapter)
+	realAd.SetAllowedWriteRoots([]string{netDir})
+	var ranReload bool
+	realAd.SetCommandRunner(func(ctx context.Context, name string, args ...string) (string, string, error) {
+		if name == "networkctl" && len(args) == 1 && args[0] == "reload" {
+			ranReload = true
+		}
+		return "", "", nil
+	})
+
+	var buf bytes.Buffer
+	runner := NewRescueRunner(stateDir, netDir, "/nonexistent/homelabd.sock", realAd, &buf)
+	if err := runner.ExecuteAction(context.Background(), "reset-network"); err != nil {
+		t.Fatalf("real 模式 reset-network 失败: %v", err)
+	}
+	if !ranReload {
+		t.Fatalf("real 模式 reset-network 应调用 networkctl reload")
+	}
+	if _, err := os.Stat(managedPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("50-homelab-* 托管文件应已被真实删除，实际 err=%v", err)
+	}
+	if _, err := os.Stat(keepPath); err != nil {
+		t.Fatalf("非托管文件 99-unmanaged.network 必须完好保留，实际 err=%v", err)
 	}
 }

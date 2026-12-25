@@ -93,6 +93,10 @@ func main() {
 		ConfirmTimeout: state.DefaultConfirmTimeout,
 		SafeMode:       *safeMode,
 		Logger:         logger,
+		ApplyHook: func(ctx context.Context, _ osadapter.OSAdapter, candidate *state.State) error {
+			_, applyErr := netMgr.ApplyManagedFiles(ctx, candidate)
+			return applyErr
+		},
 		RollbackHook: func(ctx context.Context, _ osadapter.OSAdapter, previous *state.State) error {
 			return netMgr.RollbackManagedFiles(ctx, previous)
 		},

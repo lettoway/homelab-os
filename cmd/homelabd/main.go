@@ -24,7 +24,8 @@ func main() {
 		listenAddr = flag.String("listen", "127.0.0.1:8080", "HTTP 控制面监听地址（默认仅监听本机回环）")
 		unixSocket = flag.String("unix-socket", "", "可选本机 Unix Domain Socket 监听路径（仅 Linux/Unix 支持，权限 0660）")
 		authToken  = flag.String("auth-token", "", "可选 Bearer Token（监听非回环 HTTP 地址时必填）")
-		dryRun     = flag.Bool("dry-run", false, "启用只读/模拟模式，拦截所有宿主机写操作与命令执行并记录审计日志")
+		modeFlag   = flag.String("mode", "dry-run", "宿主机执行器运行模式：dry-run（默认安全模式）或 real（显式真执行模式）")
+		dryRun     = flag.Bool("dry-run", false, "兼容开关：启用只读/模拟模式（不可与 --mode=real 同时使用）")
 		stateDir   = flag.String("state-dir", "/var/lib/homelab-os", "运行时状态根目录")
 		seedConfig = flag.String("seed-config", "", "首次启动种子配置路径（仅当 state.yaml 不存在时生效）")
 		safeMode   = flag.Bool("safe-mode", false, "强制安全模式启动（仅开放只读查询、手动回滚与 /healthz）")
@@ -34,6 +35,18 @@ func main() {
 	logger := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{
 		Level: slog.LevelInfo,
 	}))
+
+	// 0a. 严格校验 --mode 参数（非法值直接报错退出，严禁静默回退）
+	adapterMode, err := osadapter.ParseAdapterMode(*modeFlag)
+	if err != nil {
+		logger.Error("启动参数 --mode 非法", slog.Any("error", err))
+		os.Exit(1)
+	}
+	if *dryRun && adapterMode == osadapter.ModeReal {
+		logger.Error("启动参数冲突：不能同时传入 --dry-run 与 --mode=real")
+		os.Exit(1)
+	}
+	effectiveDryRun := *dryRun || adapterMode == osadapter.ModeDryRun
 
 	// 0. 启动安全护栏：非回环 HTTP 监听且无 --auth-token 时直接拒绝启动
 	listenTrimmed := strings.TrimSpace(*listenAddr)
@@ -63,10 +76,13 @@ func main() {
 		)
 	}
 
-	// 2. Phase 0/1 安全护栏：始终使用无破坏性的 DryRunAdapter（不执行真实宿主机破坏操作）
-	adapter := osadapter.NewDryRunAdapter(logger)
-	if !*dryRun {
-		logger.Warn("安全护栏已启用：未传入 --dry-run 时仍拦截真实宿主机破坏性操作")
+	// 2. 按显式 --mode 参数构造执行器（默认 dry-run；仅显式 --mode=real 时启用 RealAdapter）
+	var adapter osadapter.OSAdapter
+	if adapterMode == osadapter.ModeReal {
+		logger.Warn("已显式启用 --mode=real 真实宿主机执行模式（所有安全护栏继续强制生效）")
+		adapter = osadapter.NewRealAdapter(logger)
+	} else {
+		adapter = osadapter.NewDryRunAdapter(logger)
 	}
 
 	// 3. 初始化事务状态机（自动检测并幂等回滚重启前的脏事务，含 50-homelab-* 网络配置快照）
@@ -97,10 +113,11 @@ func main() {
 
 	// 4. 装配控制面 API 与监听器（HTTP + 可选 Unix Socket）
 	apiServer := api.NewServerWithOptions(api.ServerOptions{
-		TxManager: txMgr,
-		Adapter:   adapter,
-		DryRun:    *dryRun,
-		AuthToken: *authToken,
+		TxManager:   txMgr,
+		Adapter:     adapter,
+		AdapterMode: adapterMode,
+		DryRun:      effectiveDryRun,
+		AuthToken:   *authToken,
 	})
 
 	var (

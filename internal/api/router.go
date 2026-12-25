@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	stdpath "path"
 	"strconv"
 	"strings"
 
@@ -16,6 +17,7 @@ import (
 	"github.com/lettoway/homelab-os/internal/mod/compute"
 	"github.com/lettoway/homelab-os/internal/mod/hardware"
 	"github.com/lettoway/homelab-os/internal/mod/network"
+	"github.com/lettoway/homelab-os/internal/mod/pveimport"
 	"github.com/lettoway/homelab-os/internal/mod/storage"
 )
 
@@ -23,6 +25,7 @@ import (
 type ServerOptions struct {
 	TxManager    *state.TxManager
 	Adapter      osadapter.OSAdapter
+	AdapterMode  osadapter.AdapterMode
 	DryRun       bool
 	AuthToken    string
 	Prober       hardware.Prober
@@ -37,6 +40,7 @@ type ServerOptions struct {
 type Server struct {
 	txManager    *state.TxManager
 	adapter      osadapter.OSAdapter
+	adapterMode  osadapter.AdapterMode
 	dryRun       bool
 	authToken    string
 	prober       hardware.Prober
@@ -96,9 +100,19 @@ func NewServerWithOptions(opts ServerOptions) *Server {
 		stor = storage.NewService(adapter)
 	}
 
+	adapterMode := opts.AdapterMode
+	if adapterMode == "" {
+		if opts.DryRun || adapter.IsDryRun() {
+			adapterMode = osadapter.ModeDryRun
+		} else {
+			adapterMode = osadapter.ModeReal
+		}
+	}
+
 	s := &Server{
 		txManager:    opts.TxManager,
 		adapter:      adapter,
+		adapterMode:  adapterMode,
 		dryRun:       opts.DryRun,
 		authToken:    strings.TrimSpace(opts.AuthToken),
 		prober:       prober,
@@ -221,6 +235,9 @@ func (s *Server) registerRoutes() {
 
 	// alpha.2：统一只读健康探测 API（供 Web UI 与 rescue-tui 共用，子依赖不可用时优雅降级不返回 500）
 	s.mux.HandleFunc("GET /api/v1/health/probe", s.handleHealthProbe)
+
+	// alpha.3：PVE 虚拟机配置只读迁移解析与预检（严禁修改源 VM）
+	s.mux.HandleFunc("POST /api/v1/compute/pve/plan", s.handlePVEPlan)
 }
 
 type healthzResponse struct {
@@ -904,11 +921,92 @@ func (s *Server) handleHealthProbe(w http.ResponseWriter, r *http.Request) {
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status":          overall,
+		"adapter_mode":    string(s.adapterMode),
 		"libvirt_openwrt": owProbe,
 		"network_bridge":  bridgeProbe,
 		"storage_disks":   diskProbe,
 		"commit_confirm":  txProbe,
 	})
+}
+
+type pvePlanRequest struct {
+	Conf     string `json:"conf"`
+	ConfPath string `json:"conf_path"`
+}
+
+func validatePVEConfPath(raw string) (string, error) {
+	p := strings.TrimSpace(raw)
+	if p == "" {
+		return "", errors.New("conf_path 不能为空")
+	}
+	if strings.ContainsAny(p, "\x00\r\n\\") || strings.Contains(p, "..") {
+		return "", fmt.Errorf("非法的 PVE 配置路径 %q: 包含禁止字符或路径穿越", p)
+	}
+	clean := stdpath.Clean(p)
+	const allowedDir = "/etc/pve/qemu-server/"
+	if !strings.HasPrefix(clean, allowedDir) || !strings.HasSuffix(clean, ".conf") {
+		return "", fmt.Errorf("安全拦截: conf_path 必须位于 %s 目录下且以 .conf 结尾（收到 %q）", allowedDir, clean)
+	}
+	rel := strings.TrimPrefix(clean, allowedDir)
+	if rel == "" || strings.Contains(rel, "/") {
+		return "", fmt.Errorf("安全拦截: conf_path 不允许包含子目录（收到 %q）", clean)
+	}
+	return clean, nil
+}
+
+func (s *Server) detectAvailableBridges() []string {
+	entries, err := s.adapter.ReadDir("/sys/class/net")
+	if err != nil {
+		return nil
+	}
+	var bridges []string
+	for _, name := range entries {
+		if _, err := s.adapter.Stat(stdpath.Join("/sys/class/net", name, "bridge")); err == nil {
+			bridges = append(bridges, name)
+		}
+	}
+	return bridges
+}
+
+func (s *Server) handlePVEPlan(w http.ResponseWriter, r *http.Request) {
+	defer r.Body.Close()
+
+	var req pvePlanRequest
+	dec := json.NewDecoder(io.LimitReader(r.Body, 256*1024))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "解析 PVE 迁移计划请求失败: "+err.Error())
+		return
+	}
+
+	rawConf := req.Conf
+	if strings.TrimSpace(rawConf) == "" {
+		if strings.TrimSpace(req.ConfPath) == "" {
+			writeError(w, http.StatusBadRequest, "必须提供 conf 原文或白名单内的 conf_path")
+			return
+		}
+		cleanPath, err := validatePVEConfPath(req.ConfPath)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		data, err := s.adapter.ReadFile(cleanPath)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "读取 PVE 配置文件失败: "+err.Error())
+			return
+		}
+		rawConf = string(data)
+	}
+
+	inv, _ := s.prober.Probe(r.Context(), s.adapter)
+	bridges := s.detectAvailableBridges()
+
+	plan, err := pveimport.PlanMigration(r.Context(), s.adapter, rawConf, inv, bridges)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "解析或规划 PVE 配置失败: "+err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, plan)
 }
 
 func writeStorageError(w http.ResponseWriter, err error) {

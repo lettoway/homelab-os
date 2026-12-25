@@ -39,7 +39,7 @@ jobs:
       - name: 竞态单元测试 (go test -race)
         run: go test -v -race -count=1 ./...
 
-      - name: OpenWrt domain.xml Schema 校验 (SeaBIOS & UEFI via virt-xml-validate)
+      - name: OpenWrt 与 pve-import domain.xml Schema 校验 (SeaBIOS & UEFI via virt-xml-validate)
         run: |
           set -euo pipefail
           sudo apt-get update
@@ -64,6 +64,7 @@ jobs:
           	"github.com/lettoway/homelab-os/internal/core/osadapter"
           	"github.com/lettoway/homelab-os/internal/core/state"
           	"github.com/lettoway/homelab-os/internal/mod/compute"
+          	"github.com/lettoway/homelab-os/internal/mod/pveimport"
           )
 
           func main() {
@@ -112,16 +113,71 @@ jobs:
           	if err := os.WriteFile(filepath.Join(outDir, "domain-uefi.xml"), uefiXML, 0o644); err != nil {
           		panic(err)
           	}
+
+          	// pve-import SeaBIOS 软路由样本
+          	pveBiosConf := `
+          name: pve-openwrt-bios
+          cores: 2
+          sockets: 1
+          memory: 1024
+          machine: q35
+          bios: seabios
+          boot: order=virtio0;net0
+          virtio0: local-lvm:vm-101-disk-0,discard=on,size=2G
+          net0: virtio=BC:24:11:11:22:33,bridge=br-lan
+          serial0: socket
+          `
+          	cfgBios, err := pveimport.ParseConf(pveBiosConf)
+          	if err != nil {
+          		panic(err)
+          	}
+          	pveBiosXML, err := pveimport.RenderLibvirtXML(cfgBios, "/var/lib/homelab-os/vms/pve-openwrt-bios")
+          	if err != nil {
+          		panic(err)
+          	}
+          	if err := os.WriteFile(filepath.Join(outDir, "pve-seabios.xml"), pveBiosXML, 0o644); err != nil {
+          		panic(err)
+          	}
+
+          	// pve-import UEFI/OVMF + VLAN + scsi0 样本
+          	pveUefiConf := `
+          name: pve-debian-uefi
+          cores: 4
+          sockets: 1
+          memory: 4096
+          machine: q35
+          bios: ovmf
+          efidisk0: local-zfs:vm-102-disk-0,efitype=4m
+          scsihw: virtio-scsi-single
+          boot: order=scsi0
+          scsi0: local-zfs:vm-102-disk-1,discard=on,ssd=1
+          net0: virtio=BC:24:11:AA:BB:CC,bridge=br-lan,tag=20
+          serial0: socket
+          `
+          	cfgUefi, err := pveimport.ParseConf(pveUefiConf)
+          	if err != nil {
+          		panic(err)
+          	}
+          	pveUefiXML, err := pveimport.RenderLibvirtXML(cfgUefi, "/var/lib/homelab-os/vms/pve-debian-uefi")
+          	if err != nil {
+          		panic(err)
+          	}
+          	if err := os.WriteFile(filepath.Join(outDir, "pve-uefi.xml"), pveUefiXML, 0o644); err != nil {
+          		panic(err)
+          	}
           }
           EOF
 
           go run "$GEN_SRC" "$TMP_DIR"
           virt-xml-validate "$TMP_DIR/domain-bios.xml" domain
           virt-xml-validate "$TMP_DIR/domain-uefi.xml" domain
+          virt-xml-validate "$TMP_DIR/pve-seabios.xml" domain
+          virt-xml-validate "$TMP_DIR/pve-uefi.xml" domain
 
           if virsh -c test:///default version >/dev/null 2>&1; then
-            echo "验证 virsh -c test:///default define (SeaBIOS)..."
+            echo "验证 virsh -c test:///default define (OpenWrt SeaBIOS & pve-import SeaBIOS)..."
             virsh -c test:///default define "$TMP_DIR/domain-bios.xml"
+            virsh -c test:///default define "$TMP_DIR/pve-seabios.xml"
           fi
 
       - name: Dry-Run 与 rescue-tui 冒烟测试（鉴权 + 控制台 + Phase 2 路由 + 离线救援 + 优雅退出）

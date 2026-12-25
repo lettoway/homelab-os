@@ -165,3 +165,53 @@ func TestDryRunAdapter(t *testing.T) {
 		}
 	}
 }
+
+func TestParseAdapterModeAndRealAdapterGuards(t *testing.T) {
+	if m, err := ParseAdapterMode("dry-run"); err != nil || m != ModeDryRun {
+		t.Fatalf("dry-run 解析失败: m=%q err=%v", m, err)
+	}
+	if m, err := ParseAdapterMode("real"); err != nil || m != ModeReal {
+		t.Fatalf("real 解析失败: m=%q err=%v", m, err)
+	}
+	for _, bad := range []string{"", "prod", "REAL_FORCE", "invalid"} {
+		if _, err := ParseAdapterMode(bad); err == nil {
+			t.Fatalf("非法 --mode %q 必须返回错误，严禁静默回退", bad)
+		}
+	}
+
+	real := NewRealAdapter(nil)
+	if real.IsDryRun() {
+		t.Fatalf("RealAdapter.IsDryRun() 必须返回 false")
+	}
+
+	// 1. 禁止通过 sh -c 或非白名单命令执行
+	if _, _, err := real.RunCommand(context.Background(), "sh", "-c", "echo pwn"); err == nil {
+		t.Fatalf("RealAdapter 必须拦截 sh 命令")
+	}
+	if _, _, err := real.RunCommand(context.Background(), "rm", "-rf", "/"); err == nil {
+		t.Fatalf("RealAdapter 必须拦截非白名单命令 rm")
+	}
+
+	// 2. 禁止写入/删除宿主机非托管 systemd-networkd 文件
+	if err := real.WriteFileAtomic("/etc/systemd/network/10-host-manual.network", []byte("x"), 0o644); err == nil {
+		t.Fatalf("RealAdapter 必须拦截写入非托管网络文件")
+	}
+	if err := real.RemoveFile("/etc/systemd/network/10-host-manual.network"); err == nil {
+		t.Fatalf("RealAdapter 必须拦截删除非托管网络文件")
+	}
+
+	// 3. 受控临时目录 + 假 runner 验证正常原子写与命令直调
+	tmp := t.TempDir()
+	real.SetAllowedWriteRoots([]string{tmp})
+	var ranName string
+	real.SetCommandRunner(func(_ context.Context, name string, _ ...string) (string, string, error) {
+		ranName = name
+		return "ok", "", nil
+	})
+	if err := real.WriteFileAtomic(filepath.Join(tmp, "50-homelab-test.network"), []byte("[Match]\n"), 0o644); err != nil {
+		t.Fatalf("受控目录原子写入失败: %v", err)
+	}
+	if out, _, err := real.RunCommand(context.Background(), "networkctl", "reload"); err != nil || out != "ok" || ranName != "networkctl" {
+		t.Fatalf("受控命令调用异常: out=%q ran=%q err=%v", out, ranName, err)
+	}
+}

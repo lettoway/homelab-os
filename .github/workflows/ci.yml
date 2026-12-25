@@ -46,7 +46,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends libvirt-clients
 
           TMP_DIR="$(mktemp -d)"
-          GEN_SRC="./.tmp_ci_gen_xml.go"
+          GEN_SRC="./tmp_ci_gen_xml.go"
           trap 'rm -rf "$TMP_DIR" "$GEN_SRC"' EXIT
 
           cat <<'EOF' > "$GEN_SRC"

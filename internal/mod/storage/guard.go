@@ -69,20 +69,47 @@ func ValidateDevicePath(raw string) (string, error) {
 	return clean, nil
 }
 
-// ValidateDiskSelection 校验整组设备路径：格式合法、不重复、严禁系统盘或其分区、且在非空 Inventory 中可识别。
+// ValidateDiskSelection 校验整组设备路径：格式合法、不重复、挂载点 + 唯一标识（WWN/by-id/PARTUUID）双重防漂移拦截，且 fail-closed。
 func ValidateDiskSelection(disks []string, inv *hardware.Inventory) ([]string, error) {
 	if len(disks) == 0 {
 		return nil, fmt.Errorf("%w: 至少需要指定 1 块数据盘", ErrInvalidPoolSpec)
 	}
 
 	knownDisks := make(map[string]hardware.DiskInfo)
+	osWWNs := make(map[string]struct{})
+	osByIDs := make(map[string]struct{})
+	osPartUUIDs := make(map[string]struct{})
+
 	if inv != nil {
 		for _, d := range inv.Disks {
+			isOS := d.IsOSDisk || hasProtectedOSMount(d.Mountpoints)
+			d.IsOSDisk = isOS
 			if p := stdpath.Clean(strings.TrimSpace(d.Path)); p != "" && p != "." {
 				knownDisks[p] = d
 			}
 			if d.Name != "" {
 				knownDisks["/dev/"+strings.TrimPrefix(d.Name, "/dev/")] = d
+			}
+			for _, bid := range d.ByIDPaths {
+				cb := stdpath.Clean(strings.TrimSpace(bid))
+				if cb != "" && cb != "." {
+					knownDisks[cb] = d
+					knownDisks[NormalizeBaseDisk(cb)] = d
+					if isOS {
+						osByIDs[strings.ToLower(cb)] = struct{}{}
+						osByIDs[strings.ToLower(NormalizeBaseDisk(cb))] = struct{}{}
+					}
+				}
+			}
+			if isOS {
+				if w := strings.ToLower(strings.TrimSpace(d.WWN)); w != "" {
+					osWWNs[w] = struct{}{}
+				}
+				for _, pu := range d.PartUUIDs {
+					if normPU := strings.ToLower(strings.TrimSpace(pu)); normPU != "" {
+						osPartUUIDs[normPU] = struct{}{}
+					}
+				}
 			}
 		}
 	}
@@ -105,17 +132,55 @@ func ValidateDiskSelection(disks []string, inv *hardware.Inventory) ([]string, e
 		}
 
 		baseDisk := NormalizeBaseDisk(dev)
+		if _, hitByID := osByIDs[strings.ToLower(dev)]; hitByID {
+			return nil, fmt.Errorf("%w: %s 命中系统盘 by-id 唯一标识", ErrOSDiskProtected, dev)
+		}
+		if _, hitByID := osByIDs[strings.ToLower(baseDisk)]; hitByID {
+			return nil, fmt.Errorf("%w: %s (基础盘 %s) 命中系统盘 by-id 唯一标识", ErrOSDiskProtected, dev, baseDisk)
+		}
+
 		info, okExact := knownDisks[dev]
 		infoBase, okBase := knownDisks[baseDisk]
 		if !okExact && !okBase {
 			return nil, fmt.Errorf("%w: 未在硬件探测清单中找到设备 %s（基础盘 %s）", ErrInvalidPoolSpec, dev, baseDisk)
 		}
-		if (okExact && info.IsOSDisk) || (okBase && infoBase.IsOSDisk) {
+
+		matched := info
+		if !okExact {
+			matched = infoBase
+		}
+		if matched.IsOSDisk || hasProtectedOSMount(matched.Mountpoints) {
 			return nil, fmt.Errorf("%w: %s (基础盘 %s)", ErrOSDiskProtected, dev, baseDisk)
 		}
+		if w := strings.ToLower(strings.TrimSpace(matched.WWN)); w != "" {
+			if _, hit := osWWNs[w]; hit {
+				return nil, fmt.Errorf("%w: %s 的 WWN (%s) 与系统盘重合（防盘符漂移拦截）", ErrOSDiskProtected, dev, matched.WWN)
+			}
+		}
+		for _, bid := range matched.ByIDPaths {
+			if _, hit := osByIDs[strings.ToLower(stdpath.Clean(bid))]; hit {
+				return nil, fmt.Errorf("%w: %s 的 by-id (%s) 与系统盘重合（防盘符漂移拦截）", ErrOSDiskProtected, dev, bid)
+			}
+		}
+		for _, pu := range matched.PartUUIDs {
+			if _, hit := osPartUUIDs[strings.ToLower(strings.TrimSpace(pu))]; hit {
+				return nil, fmt.Errorf("%w: %s 的 PARTUUID (%s) 与系统盘重合（防盘符漂移拦截）", ErrOSDiskProtected, dev, pu)
+			}
+		}
+
 		cleaned = append(cleaned, dev)
 	}
 	return cleaned, nil
+}
+
+func hasProtectedOSMount(mps []string) bool {
+	for _, mp := range mps {
+		switch strings.TrimSpace(mp) {
+		case "/", "/boot", "/boot/efi":
+			return true
+		}
+	}
+	return false
 }
 
 // ValidateMountpoint 校验挂载点或共享路径：严格位于 /mnt/pools/ 或 /srv/homelab/ 带尾斜杠前缀之下。

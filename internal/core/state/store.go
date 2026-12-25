@@ -16,12 +16,24 @@ import (
 )
 
 const (
-	StateFileName    = "state.yaml"
-	ChecksumFileName = "state.yaml.sha256"
-	ActiveTxFileName = "active_tx.json"
-	SnapshotsDirName = "snapshots"
-	SnapshotMetaFile = "meta.json"
+	StateFileName       = "state.yaml"
+	ChecksumFileName    = "state.yaml.sha256"
+	ActiveTxFileName    = "active_tx.json"
+	LastTxEventFileName = "last_tx_event.json"
+	SnapshotsDirName    = "snapshots"
+	SnapshotMetaFile    = "meta.json"
 )
+
+// TxEventRecord 记录最近一次 Commit-Confirm 提交或回滚的持久化审计摘要（由 homelabd 与 rescue-tui 共用）。
+type TxEventRecord struct {
+	TxID             string    `json:"tx_id"`
+	Action           string    `json:"action"` // "COMMITTED" | "ROLLED_BACK" | "STARTUP_ROLLBACK" | "OFFLINE_ROLLBACK"
+	Reason           string    `json:"reason,omitempty"`
+	PreviousRevision int       `json:"previous_revision"`
+	ResultRevision   int       `json:"result_revision"`
+	TriggeredBy      string    `json:"triggered_by"` // "homelabd" | "rescue-tui"
+	Timestamp        time.Time `json:"timestamp"`
+}
 
 var (
 	// ErrChecksumMissing 表示 state.yaml.sha256 校验文件缺失。
@@ -72,6 +84,36 @@ func (s *Store) ChecksumPath() string {
 // ActiveTxPath 返回 active_tx.json 的完整路径。
 func (s *Store) ActiveTxPath() string {
 	return filepath.Join(s.stateDir, ActiveTxFileName)
+}
+
+// LastTxEventPath 返回 last_tx_event.json 的完整路径。
+func (s *Store) LastTxEventPath() string {
+	return filepath.Join(s.stateDir, LastTxEventFileName)
+}
+
+// WriteLastTxEvent 原子写入最近一次 Commit-Confirm/回滚记录，供 homelabd、Web UI 与 rescue-tui 共用。
+func (s *Store) WriteLastTxEvent(rec *TxEventRecord) error {
+	if rec == nil {
+		return nil
+	}
+	data, err := json.MarshalIndent(rec, "", "  ")
+	if err != nil {
+		return fmt.Errorf("序列化 last_tx_event.json 失败: %w", err)
+	}
+	return osadapter.WriteFileAtomic(s.LastTxEventPath(), append(data, '\n'), 0o644)
+}
+
+// ReadLastTxEvent 读取最近一次 Commit-Confirm/回滚记录；文件不存在时返回 (nil, os.ErrNotExist)。
+func (s *Store) ReadLastTxEvent() (*TxEventRecord, error) {
+	data, err := os.ReadFile(s.LastTxEventPath())
+	if err != nil {
+		return nil, err
+	}
+	var rec TxEventRecord
+	if err := json.Unmarshal(data, &rec); err != nil {
+		return nil, fmt.Errorf("解析 last_tx_event.json 失败: %w", err)
+	}
+	return &rec, nil
 }
 
 // SnapshotDir 返回指定事务 ID 对应的快照目录路径。

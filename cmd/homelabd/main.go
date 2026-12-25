@@ -16,6 +16,7 @@ import (
 	"github.com/lettoway/homelab-os/internal/api"
 	"github.com/lettoway/homelab-os/internal/core/osadapter"
 	"github.com/lettoway/homelab-os/internal/core/state"
+	"github.com/lettoway/homelab-os/internal/mod/network"
 )
 
 func main() {
@@ -68,13 +69,17 @@ func main() {
 		logger.Warn("安全护栏已启用：未传入 --dry-run 时仍拦截真实宿主机破坏性操作")
 	}
 
-	// 3. 初始化事务状态机（自动检测并恢复重启前的脏事务）
+	// 3. 初始化事务状态机（自动检测并幂等回滚重启前的脏事务，含 50-homelab-* 网络配置快照）
+	netMgr := network.NewNetworkdManager(network.DefaultNetworkdDir, adapter)
 	txMgr, err := state.NewTxManager(state.TxManagerConfig{
 		StateDir:       *stateDir,
 		Adapter:        adapter,
 		ConfirmTimeout: state.DefaultConfirmTimeout,
 		SafeMode:       *safeMode,
 		Logger:         logger,
+		RollbackHook: func(ctx context.Context, _ osadapter.OSAdapter, previous *state.State) error {
+			return netMgr.RollbackManagedFiles(ctx, previous)
+		},
 	})
 	if err != nil {
 		logger.Error("初始化 TxManager 失败", slog.Any("error", err))

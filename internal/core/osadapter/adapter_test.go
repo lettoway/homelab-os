@@ -127,13 +127,41 @@ func TestDryRunAdapter(t *testing.T) {
 		t.Fatalf("预期至少记录 2 条审计条目，实际 %d", len(d.AuditEntries()))
 	}
 
-	// 验证只读白名单仅放行 lsblk，严禁放行写/格式化/分区命令
+	// 验证只读白名单仅放行严格受限的只读探测命令，严禁放行写/格式化/分区/越权子命令
 	if !isReadOnlyProbeCommand("lsblk", []string{"-J", "-o", "NAME,PATH"}) {
 		t.Fatalf("lsblk 应属于只读探测白名单")
 	}
-	for _, cmd := range []string{"mkfs.ext4", "parted", "zpool", "nft", "systemctl"} {
-		if isReadOnlyProbeCommand(cmd, []string{"--version"}) {
-			t.Fatalf("命令 %s 不得加入只读探测白名单", cmd)
+	if !isReadOnlyProbeCommand("ip", []string{"-o", "-4", "addr", "show"}) {
+		t.Fatalf("ip -o -4 addr show 应属于只读探测白名单")
+	}
+	if !isReadOnlyProbeCommand("ip", []string{"route", "show", "default"}) {
+		t.Fatalf("ip route show default 应属于只读探测白名单")
+	}
+	if !isReadOnlyProbeCommand("lspci", []string{"-D", "-nn"}) {
+		t.Fatalf("lspci -D -nn 应属于只读探测白名单")
+	}
+	if !isReadOnlyProbeCommand("findmnt", []string{"-J", "-o", "TARGET,SOURCE"}) {
+		t.Fatalf("findmnt -J 应属于只读探测白名单")
+	}
+	// 越权与写命令拦截
+	blockedCases := []struct {
+		name string
+		args []string
+	}{
+		{"ip", []string{"addr", "add", "192.168.1.1/24", "dev", "eth0"}},
+		{"ip", []string{"link", "set", "eth0", "down"}},
+		{"ip", []string{"route", "del", "default"}},
+		{"lsblk", []string{"-J;rm -rf /"}},
+		{"mkfs.ext4", []string{"/dev/sdb"}},
+		{"parted", []string{"/dev/sdb", "mklabel", "gpt"}},
+		{"zpool", []string{"destroy", "tank"}},
+		{"nft", []string{"flush", "ruleset"}},
+		{"systemctl", []string{"stop", "homelabd"}},
+		{"virsh", []string{"destroy", "openwrt"}},
+	}
+	for _, tc := range blockedCases {
+		if isReadOnlyProbeCommand(tc.name, tc.args) {
+			t.Fatalf("越权/写命令 %s %v 不得通过只读探测白名单", tc.name, tc.args)
 		}
 	}
 }

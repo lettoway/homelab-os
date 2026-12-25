@@ -175,6 +175,44 @@ func TestStorageWriteEndpointsBlockedInSafeMode(t *testing.T) {
 	}
 }
 
+func TestHealthProbeGracefulDegradation(t *testing.T) {
+	stateDir := t.TempDir()
+	store := state.NewStore(stateDir)
+	if err := store.SaveState(sampleState()); err != nil {
+		t.Fatalf("初始化状态失败: %v", err)
+	}
+
+	// 模拟 libvirt (virsh) 与 lsblk 同时不可用，验证 /api/v1/health/probe 返回 200 且标记 degraded（绝不 500）
+	mock := osadapter.NewMockAdapter()
+	mock.InjectCommandResult("virsh", osadapter.CommandResult{Err: state.ErrInvalidTxState})
+	mock.InjectCommandResult("lsblk", osadapter.CommandResult{Err: state.ErrInvalidTxState})
+
+	mgr, err := state.NewTxManager(state.TxManagerConfig{
+		StateDir:       stateDir,
+		Adapter:        mock,
+		ConfirmTimeout: 5 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("创建 TxManager 失败: %v", err)
+	}
+
+	srv := NewServerWithOptions(ServerOptions{
+		TxManager: mgr,
+		Adapter:   mock,
+		DryRun:    false,
+	})
+
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/health/probe", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("子依赖失败时 /api/v1/health/probe 必须优雅降级返回 200，实际 %d: %s", rec.Code, rec.Body.String())
+	}
+	body := rec.Body.String()
+	if !strings.Contains(body, `"status":"degraded"`) || !strings.Contains(body, `"libvirt_openwrt"`) || !strings.Contains(body, `"commit_confirm"`) {
+		t.Fatalf("/api/v1/health/probe 返回结构异常: %s", body)
+	}
+}
+
 func TestValidateListenSecurity(t *testing.T) {
 	// 回环地址允许无 Token
 	for _, addr := range []string{"127.0.0.1:8080", "localhost:18080", "[::1]:8080"} {

@@ -218,6 +218,9 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/v1/storage/pools/{name}/destroy", s.handleStoragePoolDestroy)
 	s.mux.HandleFunc("GET /api/v1/storage/shares/preview", s.handleStorageSharesPreview)
 	s.mux.HandleFunc("POST /api/v1/storage/shares/apply", s.handleStorageSharesApply)
+
+	// alpha.2：统一只读健康探测 API（供 Web UI 与 rescue-tui 共用，子依赖不可用时优雅降级不返回 500）
+	s.mux.HandleFunc("GET /api/v1/health/probe", s.handleHealthProbe)
 }
 
 type healthzResponse struct {
@@ -443,6 +446,14 @@ func (s *Server) handleOpenWrtDeploy(w http.ResponseWriter, r *http.Request) {
 	if spec.Mode == "" && s.txManager != nil {
 		if cur, err := s.txManager.CurrentState(); err == nil && cur != nil {
 			spec.Mode = cur.Mode
+		}
+	}
+	// 管理网口防误切保护：若配置了 WAN PCIe 直通，前置校验宿主机管理网口与 IOMMU 分组冲突（fail-closed）
+	if strings.TrimSpace(spec.WANPCIAddr) != "" {
+		inv, _ := s.prober.Probe(r.Context(), s.adapter)
+		if err := network.ValidatePassthroughAgainstManagement(r.Context(), s.adapter, []string{spec.WANPCIAddr}, inv); err != nil {
+			writeError(w, http.StatusForbidden, err.Error())
+			return
 		}
 	}
 
@@ -830,6 +841,74 @@ func (s *Server) handleStorageSharesApply(w http.ResponseWriter, r *http.Request
 		return
 	}
 	writeJSON(w, http.StatusOK, prev)
+}
+
+func (s *Server) handleHealthProbe(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	overall := "ok"
+
+	// 1. libvirt & OpenWrt VM 存活状态
+	owProbe := map[string]any{"status": "ok"}
+	if owSt, err := s.openwrt.Status(ctx); err != nil {
+		overall = "degraded"
+		owProbe["status"] = "degraded"
+		owProbe["error"] = err.Error()
+	} else {
+		owProbe["vm_name"] = owSt.Name
+		owProbe["vm_state"] = owSt.State
+		owProbe["dry_run"] = owSt.DryRun
+	}
+
+	// 2. 核心网桥 br-lan 连通性
+	bridgeProbe := map[string]any{"bridge": network.DefaultLANBridge, "status": "ok"}
+	if err := network.NewAdapterBridgeProber(s.adapter).CheckBridgeReady(ctx, network.DefaultLANBridge); err != nil {
+		overall = "degraded"
+		bridgeProbe["status"] = "degraded"
+		bridgeProbe["error"] = err.Error()
+	}
+
+	// 3. lsblk 磁盘探测状态
+	diskProbe := map[string]any{"status": "ok"}
+	if disks, err := s.prober.ProbeDisks(ctx, s.adapter); err != nil {
+		overall = "degraded"
+		diskProbe["status"] = "degraded"
+		diskProbe["error"] = err.Error()
+	} else {
+		osCount := 0
+		for _, d := range disks {
+			if d.IsOSDisk {
+				osCount++
+			}
+		}
+		diskProbe["disk_count"] = len(disks)
+		diskProbe["os_disk_count"] = osCount
+	}
+
+	// 4. Commit-Confirm 与最近回滚记录
+	txProbe := map[string]any{"tx_state": state.TxStateIdle}
+	if s.txManager != nil {
+		st := s.txManager.Status()
+		txProbe["tx_state"] = st.TxState
+		txProbe["revision"] = st.Revision
+		txProbe["safe_mode"] = st.SafeMode
+		if st.ActiveTx != nil {
+			txProbe["active_tx"] = st.ActiveTx
+		}
+		if st.LastTxEvent != nil {
+			txProbe["last_tx_event"] = st.LastTxEvent
+		}
+		if st.SafeMode {
+			overall = "degraded"
+		}
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status":          overall,
+		"libvirt_openwrt": owProbe,
+		"network_bridge":  bridgeProbe,
+		"storage_disks":   diskProbe,
+		"commit_confirm":  txProbe,
+	})
 }
 
 func writeStorageError(w http.ResponseWriter, err error) {

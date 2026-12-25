@@ -65,18 +65,54 @@ func (d *DryRunAdapter) AuditEntries() []AuditEntry {
 	return out
 }
 
-// isReadOnlyProbeCommand 判断是否为严格白名单内的只读硬件探测命令。
-// 仅放行只读 lsblk 探测，所有写操作、格式化、分区、网络与服务变更命令一律拦截。
+// isReadOnlyProbeCommand 判断是否为严格白名单内的只读硬件/网络探测命令。
+// 严格执行白名单 + 子命令/参数校验并过滤 shell 元字符，严禁放行任何写操作、格式化、分区或状态变更命令。
 func isReadOnlyProbeCommand(name string, args []string) bool {
-	if name != "lsblk" {
-		return false
-	}
 	for _, a := range args {
 		if strings.ContainsAny(a, ";|&`$><\r\n") {
 			return false
 		}
 	}
-	return true
+	switch name {
+	case "lsblk":
+		return true
+	case "lspci":
+		for _, a := range args {
+			if strings.HasPrefix(a, "-H") || strings.HasPrefix(a, "-A") {
+				return false
+			}
+		}
+		return true
+	case "findmnt":
+		for _, a := range args {
+			if a == "--poll" || a == "-w" {
+				return false
+			}
+		}
+		return true
+	case "ip":
+		// 仅允许只读查询：ip [-o|-4|-6|-j|-br]... (addr|address|route|link) show [...]
+		idx := 0
+		for idx < len(args) && strings.HasPrefix(args[idx], "-") {
+			switch args[idx] {
+			case "-o", "-4", "-6", "-j", "-br", "-brief", "--json", "--oneline":
+				idx++
+			default:
+				return false
+			}
+		}
+		if idx+1 >= len(args) {
+			return false
+		}
+		obj := args[idx]
+		action := args[idx+1]
+		if (obj == "addr" || obj == "address" || obj == "route" || obj == "link") && (action == "show" || action == "list") {
+			return true
+		}
+		return false
+	default:
+		return false
+	}
 }
 
 // RunCommand 拦截写操作与变更命令并输出拟执行摘要；对严格白名单内的只读探测命令（如 lsblk）允许真实执行。

@@ -39,6 +39,91 @@ jobs:
       - name: 竞态单元测试 (go test -race)
         run: go test -v -race -count=1 ./...
 
+      - name: OpenWrt domain.xml Schema 校验 (SeaBIOS & UEFI via virt-xml-validate)
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libvirt-clients
+
+          TMP_DIR="$(mktemp -d)"
+          GEN_SRC="./.tmp_ci_gen_xml.go"
+          trap 'rm -rf "$TMP_DIR" "$GEN_SRC"' EXIT
+
+          cat <<'EOF' > "$GEN_SRC"
+          //go:build ignore
+          package main
+
+          import (
+          	"bytes"
+          	"compress/gzip"
+          	"context"
+          	"fmt"
+          	"os"
+          	"path/filepath"
+
+          	"github.com/lettoway/homelab-os/internal/core/osadapter"
+          	"github.com/lettoway/homelab-os/internal/core/state"
+          	"github.com/lettoway/homelab-os/internal/mod/compute"
+          )
+
+          func main() {
+          	outDir := os.Args[1]
+          	mock := osadapter.NewMockAdapter()
+          	var gzBuf bytes.Buffer
+          	gz := gzip.NewWriter(&gzBuf)
+          	_, _ = gz.Write(bytes.Repeat([]byte("OPENWRT"), 512))
+          	_ = gz.Close()
+          	_ = mock.WriteFileAtomic("/tmp/openwrt-ci.img.gz", gzBuf.Bytes(), 0o644)
+
+          	mgr := compute.NewOpenWrtManager("/var/lib/homelab-os", mock)
+          	imp, err := mgr.ImportFirmware(context.Background(), "/tmp/openwrt-ci.img.gz")
+          	if err != nil {
+          		panic(err)
+          	}
+          	fmt.Printf("IMPORT_OK format=%s size=%d sha256=%s\n", imp.Format, imp.SizeBytes, imp.SHA256)
+
+          	biosXML, err := compute.RenderOpenWrtXML(compute.OpenWrtVMSpec{
+          		Name:      "openwrt-bios",
+          		Mode:      state.ModeSingleNICSide,
+          		VCPUs:     2,
+          		MemoryMiB: 512,
+          		BootMode:  "bios",
+          		DiskPath:  imp.ImagePath,
+          	})
+          	if err != nil {
+          		panic(err)
+          	}
+          	if err := os.WriteFile(filepath.Join(outDir, "domain-bios.xml"), biosXML, 0o644); err != nil {
+          		panic(err)
+          	}
+
+          	uefiXML, err := compute.RenderOpenWrtXML(compute.OpenWrtVMSpec{
+          		Name:       "openwrt-uefi",
+          		Mode:       state.ModeDualNICRouter,
+          		VCPUs:      2,
+          		MemoryMiB:  1024,
+          		BootMode:   "uefi",
+          		DiskPath:   imp.ImagePath,
+          		WANPCIAddr: "0000:01:00.0",
+          	})
+          	if err != nil {
+          		panic(err)
+          	}
+          	if err := os.WriteFile(filepath.Join(outDir, "domain-uefi.xml"), uefiXML, 0o644); err != nil {
+          		panic(err)
+          	}
+          }
+          EOF
+
+          go run "$GEN_SRC" "$TMP_DIR"
+          virt-xml-validate "$TMP_DIR/domain-bios.xml" domain
+          virt-xml-validate "$TMP_DIR/domain-uefi.xml" domain
+
+          if virsh -c test:///default version >/dev/null 2>&1; then
+            echo "验证 virsh -c test:///default define (SeaBIOS)..."
+            virsh -c test:///default define "$TMP_DIR/domain-bios.xml"
+          fi
+
       - name: Dry-Run 与 rescue-tui 冒烟测试（鉴权 + 控制台 + Phase 2 路由 + 离线救援 + 优雅退出）
         run: |
           set -euo pipefail

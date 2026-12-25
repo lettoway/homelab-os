@@ -314,3 +314,42 @@ func TestValidateIOMMUPassthroughCrossCheck(t *testing.T) {
 		t.Fatalf("IOMMU 未开启时应跳过分组冲突校验，实际: %v", err)
 	}
 }
+
+func TestValidatePassthroughAgainstManagementFailClosed(t *testing.T) {
+	// 1. 探测信息缺失时 fail-closed 拦截
+	emptyMock := osadapter.NewMockAdapter()
+	if err := ValidatePassthroughAgainstManagement(context.Background(), emptyMock, []string{"0000:02:00.0"}, nil); !errors.Is(err, ErrMgmtInterfaceProtected) {
+		t.Fatalf("探测信息缺失时应 fail-closed 返回 ErrMgmtInterfaceProtected，实际: %v", err)
+	}
+
+	// 2. 模拟宿主机默认路由在 br-lan，br-lan 物理成员为 enp2s0 (0000:02:00.0)
+	mock := osadapter.NewMockAdapter()
+	_ = mock.WriteFileAtomic("/proc/net/route", []byte("Iface\tDestination\tGateway\n"+"br-lan\t00000000\t0105A8C0\n"), 0o644)
+	mock.InjectCommandResult("ip", osadapter.CommandResult{
+		Stdout: "2: br-lan    inet 192.168.5.11/24 brd 192.168.5.255 scope global br-lan\n",
+	})
+	mock.SetDir("/sys/class/net/br-lan/brif", []string{"enp2s0"})
+	mock.SetSymlink("/sys/class/net/enp2s0/device", "../../../0000:02:00.0")
+	mock.SetSymlink("/sys/class/net/enp1s0/device", "../../../0000:01:00.0")
+
+	inv := &hardware.Inventory{
+		IOMMUEnabled: true,
+		IOMMUGroups: []hardware.IOMMUGroup{
+			{ID: 1, Devices: []hardware.IOMMUDevice{{PCIAddr: "0000:02:00.0"}, {PCIAddr: "0000:02:00.1"}}},
+			{ID: 2, Devices: []hardware.IOMMUDevice{{PCIAddr: "0000:01:00.0"}}},
+		},
+	}
+
+	// 2a. 直接直通管理网桥成员 enp2s0 -> 拦截
+	if err := ValidatePassthroughAgainstManagement(context.Background(), mock, []string{"0000:02:00.0"}, inv); !errors.Is(err, ErrMgmtInterfaceProtected) {
+		t.Fatalf("直通管理网桥成员应被拦截，实际: %v", err)
+	}
+	// 2b. 直通与管理网口同 IOMMU 分组的设备 0000:02:00.1 -> 拦截
+	if err := ValidatePassthroughAgainstManagement(context.Background(), mock, []string{"0000:02:00.1"}, inv); !errors.Is(err, ErrMgmtInterfaceProtected) {
+		t.Fatalf("直通与管理网口同组设备应被拦截，实际: %v", err)
+	}
+	// 2c. 直通独立分组的非管理口 0000:01:00.0 -> 放行
+	if err := ValidatePassthroughAgainstManagement(context.Background(), mock, []string{"0000:01:00.0"}, inv); err != nil {
+		t.Fatalf("直通独立非管理口应放行，实际: %v", err)
+	}
+}

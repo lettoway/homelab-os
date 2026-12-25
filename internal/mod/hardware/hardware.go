@@ -33,7 +33,7 @@ type IOMMUGroup struct {
 	Devices []IOMMUDevice `json:"devices"`
 }
 
-// DiskInfo 描述宿主机块设备及其系统盘标记。
+// DiskInfo 描述宿主机块设备及其系统盘标记与唯一标识（用于防盘符漂移校验）。
 type DiskInfo struct {
 	Name        string   `json:"name"`
 	Path        string   `json:"path"`
@@ -42,6 +42,9 @@ type DiskInfo struct {
 	Serial      string   `json:"serial,omitempty"`
 	Tran        string   `json:"tran,omitempty"`
 	PCIAddr     string   `json:"pci_addr,omitempty"`
+	WWN         string   `json:"wwn,omitempty"`
+	ByIDPaths   []string `json:"by_id_paths,omitempty"`
+	PartUUIDs   []string `json:"partuuids,omitempty"`
 	Mountpoints []string `json:"mountpoints,omitempty"`
 	IsOSDisk    bool     `json:"is_os_disk"`
 }

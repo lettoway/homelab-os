@@ -468,6 +468,19 @@ func TestTxRestartRecoveryFromDirtyTx(t *testing.T) {
 	if cur.Revision != 1 || cur.Hardware.PassthroughDevices[0] != "0000:05:00.0" {
 		t.Fatalf("重启后未恢复到旧版快照: %+v", cur)
 	}
+	// 验证跨重启回滚已原子写入 last_tx_event.json，且二次重启保持幂等
+	ev, err := store.ReadLastTxEvent()
+	if err != nil || ev.Action != "STARTUP_ROLLBACK" || ev.ResultRevision != 1 {
+		t.Fatalf("预期记录 STARTUP_ROLLBACK 审计日志: ev=%+v err=%v", ev, err)
+	}
+	idempotentMgr, err := NewTxManager(TxManagerConfig{
+		StateDir:       stateDir,
+		Adapter:        osadapter.NewMockAdapter(),
+		ConfirmTimeout: 5 * time.Second,
+	})
+	if err != nil || idempotentMgr.IsSafeMode() {
+		t.Fatalf("二次重启应保持幂等且不进入 safe-mode: err=%v", err)
+	}
 }
 
 func TestTxRestartCorruptSnapshotEntersSafeMode(t *testing.T) {

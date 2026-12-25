@@ -34,17 +34,21 @@ func TestRenderOpenWrtXMLModesAndBoot(t *testing.T) {
 	if len(parsedSingle.Devices.Interfaces) != 1 || parsedSingle.Devices.Interfaces[0].Source.Bridge != "br-lan" {
 		t.Fatalf("single_nic_side 预期仅挂载 br-lan: %+v", parsedSingle.Devices.Interfaces)
 	}
-	if parsedSingle.OS.Loader != nil {
-		t.Fatalf("bios 模式不应包含 OVMF loader")
+	if parsedSingle.OS.Loader != nil || parsedSingle.OS.NVRAM != "" {
+		t.Fatalf("bios 模式不应包含 OVMF loader 或 nvram")
+	}
+	if len(parsedSingle.Devices.Serials) != 1 || len(parsedSingle.Devices.Consoles) != 1 {
+		t.Fatalf("预期默认注入 serial0 串口控制台: serials=%+v consoles=%+v", parsedSingle.Devices.Serials, parsedSingle.Devices.Consoles)
 	}
 
-	// 2. dual_nic_router + WAN PCIe 直通 + UEFI (OVMF)
+	// 2. dual_nic_router + WAN PCIe 直通 + UEFI (OVMF) + qcow2 格式自动推导
 	xmlDualPCI, err := RenderOpenWrtXML(OpenWrtVMSpec{
 		Name:       "openwrt",
 		Mode:       state.ModeDualNICRouter,
 		VCPUs:      2,
 		MemoryMiB:  1024,
 		BootMode:   "uefi",
+		DiskPath:   "/var/lib/homelab-os/vms/openwrt/openwrt.qcow2",
 		WANPCIAddr: "0000:01:00.0",
 	})
 	if err != nil {
@@ -54,8 +58,11 @@ func TestRenderOpenWrtXMLModesAndBoot(t *testing.T) {
 	if err := xml.Unmarshal(xmlDualPCI, &parsedDualPCI); err != nil {
 		t.Fatalf("dual_nic_router 输出非合法 XML: %v", err)
 	}
-	if parsedDualPCI.OS.Loader == nil || !strings.Contains(parsedDualPCI.OS.Loader.Path, "OVMF") {
-		t.Fatalf("uefi 模式应包含 OVMF loader")
+	if parsedDualPCI.OS.Loader == nil || !strings.Contains(parsedDualPCI.OS.Loader.Path, "OVMF") || parsedDualPCI.OS.NVRAM == "" {
+		t.Fatalf("uefi 模式应同时包含 OVMF loader 与 nvram: %+v", parsedDualPCI.OS)
+	}
+	if parsedDualPCI.Devices.Disks[0].Driver.Type != "qcow2" {
+		t.Fatalf("预期按后缀自动推导 disk driver type=qcow2，实际 %q", parsedDualPCI.Devices.Disks[0].Driver.Type)
 	}
 	if len(parsedDualPCI.Devices.Interfaces) != 1 || parsedDualPCI.Devices.Interfaces[0].Source.Bridge != "br-lan" {
 		t.Fatalf("dual_nic_router PCIe 模式下应有 1 个 br-lan 接口")
@@ -126,12 +133,27 @@ func TestOpenWrtImportSecurityAndGzipLimit(t *testing.T) {
 	}
 	wantSum := sha256.Sum256(payload)
 	wantHex := hex.EncodeToString(wantSum[:])
-	if res.SHA256 != wantHex || res.SizeBytes != int64(len(payload)) {
+	if res.SHA256 != wantHex || res.SizeBytes != int64(len(payload)) || res.Format != "raw" {
 		t.Fatalf("导入结果校验异常: got=%+v wantSHA=%s", res, wantHex)
 	}
 	shaBytes, err := mock.ReadFile(res.ChecksumPath)
 	if err != nil || strings.TrimSpace(string(shaBytes)) != wantHex {
 		t.Fatalf("firmware.sha256 内容异常: %q err=%v", string(shaBytes), err)
+	}
+
+	// 1b. qcow2 与 vmdk 格式自动探测导入
+	qcow2Payload := append([]byte{'Q', 'F', 'I', 0xfb}, bytes.Repeat([]byte{0x01}, 256)...)
+	_ = mock.WriteFileAtomic("/tmp/openwrt.qcow2", qcow2Payload, 0o644)
+	resQcow, err := mgr.ImportFirmware(context.Background(), "/tmp/openwrt.qcow2")
+	if err != nil || resQcow.Format != "qcow2" || !strings.HasSuffix(resQcow.ImagePath, "openwrt.qcow2") {
+		t.Fatalf("qcow2 导入探测异常: res=%+v err=%v", resQcow, err)
+	}
+
+	vmdkPayload := append([]byte{'K', 'D', 'M', 'V'}, bytes.Repeat([]byte{0x02}, 256)...)
+	_ = mock.WriteFileAtomic("/tmp/openwrt.vmdk", vmdkPayload, 0o644)
+	resVmdk, err := mgr.ImportFirmware(context.Background(), "/tmp/openwrt.vmdk")
+	if err != nil || resVmdk.Format != "vmdk" || !strings.HasSuffix(resVmdk.ImagePath, "openwrt.vmdk") {
+		t.Fatalf("vmdk 导入探测异常: res=%+v err=%v", resVmdk, err)
 	}
 
 	// 2. 路径穿越拦截

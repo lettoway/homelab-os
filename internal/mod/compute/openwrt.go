@@ -72,45 +72,75 @@ func (m *OpenWrtManager) checksumPath() string {
 	return stdpath.Join(m.vmDir(), "firmware.sha256")
 }
 
-// ValidateFirmwareSourcePath 校验固件源路径是否合法：禁止路径穿越（..）且后缀必须为 .img 或 .img.gz。
+// ValidateFirmwareSourcePath 校验固件源路径是否合法：
+// 禁止路径穿越（..），后缀支持 .img、.img.gz、.qcow2 与 .vmdk。
+// 返回值 format 为 "raw" | "qcow2" | "vmdk"，isGzip 表示是否需要流式 gzip 解压。
 func ValidateFirmwareSourcePath(sourcePath string) (isGzip bool, err error) {
+	_, gz, err := InspectFirmwareSourcePath(sourcePath)
+	return gz, err
+}
+
+// InspectFirmwareSourcePath 解析并校验固件源路径的扩展名与压缩标志。
+func InspectFirmwareSourcePath(sourcePath string) (format string, isGzip bool, err error) {
 	trimmed := strings.TrimSpace(sourcePath)
 	if trimmed == "" {
-		return false, fmt.Errorf("%w: 路径不能为空", ErrInvalidFirmwarePath)
+		return "", false, fmt.Errorf("%w: 路径不能为空", ErrInvalidFirmwarePath)
 	}
 	if strings.ContainsRune(trimmed, '\x00') {
-		return false, fmt.Errorf("%w: 路径包含非法空字符", ErrInvalidFirmwarePath)
+		return "", false, fmt.Errorf("%w: 路径包含非法空字符", ErrInvalidFirmwarePath)
 	}
 
 	normalized := strings.ReplaceAll(trimmed, "\\", "/")
 	for _, seg := range strings.Split(normalized, "/") {
 		if seg == ".." {
-			return false, fmt.Errorf("%w: 检测到路径穿越段 '..'", ErrInvalidFirmwarePath)
+			return "", false, fmt.Errorf("%w: 检测到路径穿越段 '..'", ErrInvalidFirmwarePath)
 		}
 	}
 
 	base := stdpath.Base(normalized)
 	if base == "" || base == "." || base == "/" {
-		return false, fmt.Errorf("%w: 缺少有效文件名", ErrInvalidFirmwarePath)
+		return "", false, fmt.Errorf("%w: 缺少有效文件名", ErrInvalidFirmwarePath)
 	}
 
 	lower := strings.ToLower(base)
 	switch {
 	case strings.HasSuffix(lower, ".img.gz"):
-		return true, nil
+		return "raw", true, nil
 	case strings.HasSuffix(lower, ".img"):
-		return false, nil
+		return "raw", false, nil
+	case strings.HasSuffix(lower, ".qcow2"):
+		return "qcow2", false, nil
+	case strings.HasSuffix(lower, ".vmdk"):
+		return "vmdk", false, nil
 	default:
-		return false, fmt.Errorf("%w: 不支持的后缀 %q", ErrInvalidFirmwarePath, base)
+		return "", false, fmt.Errorf("%w: 不支持的后缀 %q", ErrInvalidFirmwarePath, base)
 	}
 }
 
-// ImportFirmware 导入 .img 或 .img.gz 固件，执行安全与解压限额校验，计算 SHA-256 并原子写入。
+// DetectImageFormat 结合魔数与文件名后缀自动识别镜像格式（raw / qcow2 / vmdk）。
+func DetectImageFormat(data []byte, fallback string) string {
+	if len(data) >= 4 {
+		// QCOW2 魔数: "QFI\xfb"
+		if data[0] == 'Q' && data[1] == 'F' && data[2] == 'I' && data[3] == 0xfb {
+			return "qcow2"
+		}
+		// VMDK sparse 魔数: "KDMV"
+		if data[0] == 'K' && data[1] == 'D' && data[2] == 'M' && data[3] == 'V' {
+			return "vmdk"
+		}
+	}
+	if fallback != "" {
+		return fallback
+	}
+	return "raw"
+}
+
+// ImportFirmware 导入 .img/.img.gz/.qcow2/.vmdk 固件，执行安全与解压限额校验，自动识别格式、计算 SHA-256 并原子写入。
 func (m *OpenWrtManager) ImportFirmware(ctx context.Context, sourcePath string) (*FirmwareImportResult, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	isGzip, err := ValidateFirmwareSourcePath(sourcePath)
+	extFormat, isGzip, err := InspectFirmwareSourcePath(sourcePath)
 	if err != nil {
 		return nil, err
 	}
@@ -144,10 +174,18 @@ func (m *OpenWrtManager) ImportFirmware(ctx context.Context, sourcePath string) 
 		imgData = raw
 	}
 
+	detectedFormat := DetectImageFormat(imgData, extFormat)
 	sum := sha256.Sum256(imgData)
 	shaHex := hex.EncodeToString(sum[:])
 
-	imgPath := m.defaultImagePath()
+	imgFileName := "openwrt.img"
+	switch detectedFormat {
+	case "qcow2":
+		imgFileName = "openwrt.qcow2"
+	case "vmdk":
+		imgFileName = "openwrt.vmdk"
+	}
+	imgPath := stdpath.Join(m.vmDir(), imgFileName)
 	shaPath := m.checksumPath()
 
 	if err := m.adapter.WriteFileAtomic(imgPath, imgData, 0o644); err != nil {
@@ -160,20 +198,22 @@ func (m *OpenWrtManager) ImportFirmware(ctx context.Context, sourcePath string) 
 	return &FirmwareImportResult{
 		ImagePath:    imgPath,
 		ChecksumPath: shaPath,
+		Format:       detectedFormat,
 		SHA256:       shaHex,
 		SizeBytes:    int64(len(imgData)),
 	}, nil
 }
 
-// libvirt Domain XML 结构体定义
+// libvirt Domain XML 结构体定义（对齐 libvirt RelaxNG domain schema）
 type libvirtDomain struct {
-	XMLName xml.Name       `xml:"domain"`
-	Type    string         `xml:"type,attr"`
-	Name    string         `xml:"name"`
-	Memory  libvirtMemory  `xml:"memory"`
-	VCPU    int            `xml:"vcpu"`
-	OS      libvirtOS      `xml:"os"`
-	Devices libvirtDevices `xml:"devices"`
+	XMLName  xml.Name         `xml:"domain"`
+	Type     string           `xml:"type,attr"`
+	Name     string           `xml:"name"`
+	Memory   libvirtMemory    `xml:"memory"`
+	VCPU     libvirtVCPU      `xml:"vcpu"`
+	OS       libvirtOS        `xml:"os"`
+	Features *libvirtFeatures `xml:"features,omitempty"`
+	Devices  libvirtDevices   `xml:"devices"`
 }
 
 type libvirtMemory struct {
@@ -181,9 +221,20 @@ type libvirtMemory struct {
 	Value int    `xml:",chardata"`
 }
 
+type libvirtVCPU struct {
+	Placement string `xml:"placement,attr,omitempty"`
+	Value     int    `xml:",chardata"`
+}
+
+type libvirtFeatures struct {
+	ACPI *struct{} `xml:"acpi"`
+	APIC *struct{} `xml:"apic"`
+}
+
 type libvirtOS struct {
 	Type   libvirtOSType  `xml:"type"`
 	Loader *libvirtLoader `xml:"loader,omitempty"`
+	NVRAM  string         `xml:"nvram,omitempty"`
 }
 
 type libvirtOSType struct {
@@ -202,6 +253,33 @@ type libvirtDevices struct {
 	Disks      []libvirtDisk      `xml:"disk"`
 	Interfaces []libvirtInterface `xml:"interface"`
 	Hostdevs   []libvirtHostdev   `xml:"hostdev,omitempty"`
+	Serials    []libvirtSerial    `xml:"serial,omitempty"`
+	Consoles   []libvirtConsole   `xml:"console,omitempty"`
+}
+
+type libvirtSerial struct {
+	Type   string              `xml:"type,attr"`
+	Target libvirtSerialTarget `xml:"target"`
+}
+
+type libvirtSerialTarget struct {
+	Type  string              `xml:"type,attr"`
+	Port  int                 `xml:"port,attr"`
+	Model *libvirtSerialModel `xml:"model,omitempty"`
+}
+
+type libvirtSerialModel struct {
+	Name string `xml:"name,attr"`
+}
+
+type libvirtConsole struct {
+	Type   string               `xml:"type,attr"`
+	Target libvirtConsoleTarget `xml:"target"`
+}
+
+type libvirtConsoleTarget struct {
+	Type string `xml:"type,attr"`
+	Port int    `xml:"port,attr"`
 }
 
 type libvirtDisk struct {
@@ -294,6 +372,21 @@ func RenderOpenWrtXML(spec OpenWrtVMSpec) ([]byte, error) {
 		diskPath = "/var/lib/homelab-os/vms/openwrt/openwrt.img"
 	}
 
+	diskFormat := strings.ToLower(strings.TrimSpace(spec.DiskFormat))
+	if diskFormat == "" {
+		switch {
+		case strings.HasSuffix(strings.ToLower(diskPath), ".qcow2"):
+			diskFormat = "qcow2"
+		case strings.HasSuffix(strings.ToLower(diskPath), ".vmdk"):
+			diskFormat = "vmdk"
+		default:
+			diskFormat = "raw"
+		}
+	}
+	if diskFormat != "raw" && diskFormat != "qcow2" && diskFormat != "vmdk" {
+		return nil, fmt.Errorf("非法磁盘镜像格式 disk_format: %q（仅支持 raw | qcow2 | vmdk）", spec.DiskFormat)
+	}
+
 	osCfg := libvirtOS{
 		Type: libvirtOSType{
 			Arch:    "x86_64",
@@ -302,11 +395,16 @@ func RenderOpenWrtXML(spec OpenWrtVMSpec) ([]byte, error) {
 		},
 	}
 	if bootMode == "uefi" {
+		nvramPath := strings.TrimSpace(spec.NVRAMPath)
+		if nvramPath == "" {
+			nvramPath = fmt.Sprintf("/var/lib/libvirt/qemu/nvram/%s_VARS.fd", spec.Name)
+		}
 		osCfg.Loader = &libvirtLoader{
 			Readonly: "yes",
 			Type:     "pflash",
 			Path:     "/usr/share/OVMF/OVMF_CODE.fd",
 		}
+		osCfg.NVRAM = nvramPath
 	}
 
 	devices := libvirtDevices{
@@ -314,7 +412,7 @@ func RenderOpenWrtXML(spec OpenWrtVMSpec) ([]byte, error) {
 			{
 				Type:   "file",
 				Device: "disk",
-				Driver: libvirtDiskDriver{Name: "qemu", Type: "raw"},
+				Driver: libvirtDiskDriver{Name: "qemu", Type: diskFormat},
 				Source: libvirtDiskSource{File: diskPath},
 				Target: libvirtDiskTarget{Dev: "vda", Bus: "virtio"},
 			},
@@ -324,6 +422,22 @@ func RenderOpenWrtXML(spec OpenWrtVMSpec) ([]byte, error) {
 				Type:   "bridge",
 				Source: libvirtInterfaceSource{Bridge: lanBridge},
 				Model:  libvirtInterfaceModel{Type: "virtio"},
+			},
+		},
+		Serials: []libvirtSerial{
+			{
+				Type: "pty",
+				Target: libvirtSerialTarget{
+					Type:  "isa-serial",
+					Port:  0,
+					Model: &libvirtSerialModel{Name: "isa-serial"},
+				},
+			},
+		},
+		Consoles: []libvirtConsole{
+			{
+				Type:   "pty",
+				Target: libvirtConsoleTarget{Type: "serial", Port: 0},
 			},
 		},
 	}
@@ -364,12 +478,13 @@ func RenderOpenWrtXML(spec OpenWrtVMSpec) ([]byte, error) {
 	}
 
 	dom := libvirtDomain{
-		Type:    "kvm",
-		Name:    spec.Name,
-		Memory:  libvirtMemory{Unit: "MiB", Value: spec.MemoryMiB},
-		VCPU:    spec.VCPUs,
-		OS:      osCfg,
-		Devices: devices,
+		Type:     "kvm",
+		Name:     spec.Name,
+		Memory:   libvirtMemory{Unit: "MiB", Value: spec.MemoryMiB},
+		VCPU:     libvirtVCPU{Placement: "static", Value: spec.VCPUs},
+		OS:       osCfg,
+		Features: &libvirtFeatures{ACPI: &struct{}{}, APIC: &struct{}{}},
+		Devices:  devices,
 	}
 
 	body, err := xml.MarshalIndent(dom, "", "  ")

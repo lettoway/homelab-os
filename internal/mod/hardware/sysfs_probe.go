@@ -205,14 +205,16 @@ type lsblkDevice struct {
 	Model       string          `json:"model"`
 	Serial      string          `json:"serial"`
 	Tran        string          `json:"tran"`
+	WWN         string          `json:"wwn"`
+	PartUUID    string          `json:"partuuid"`
 	Mountpoint  *string         `json:"mountpoint"`
 	Mountpoints []*string       `json:"mountpoints"`
 	Children    []lsblkDevice   `json:"children"`
 }
 
-// ProbeDisks 通过 lsblk -J 获取磁盘列表并标记系统盘（is_os_disk）。
+// ProbeDisks 通过 lsblk -J 与 /dev/disk/by-id 获取磁盘列表、唯一标识（WWN/by-id/PARTUUID）并标记系统盘。
 func (p *SysfsProber) ProbeDisks(ctx context.Context, adapter osadapter.OSAdapter) ([]DiskInfo, error) {
-	stdout, stderr, err := adapter.RunCommand(ctx, "lsblk", "-J", "-o", "NAME,PATH,SIZE,MODEL,SERIAL,TRAN,MOUNTPOINTS")
+	stdout, stderr, err := adapter.RunCommand(ctx, "lsblk", "-J", "-o", "NAME,PATH,SIZE,MODEL,SERIAL,TRAN,WWN,PARTUUID,MOUNTPOINTS")
 	if err != nil {
 		if adapter.IsDryRun() {
 			return []DiskInfo{}, nil
@@ -230,9 +232,13 @@ func (p *SysfsProber) ProbeDisks(ctx context.Context, adapter osadapter.OSAdapte
 		return nil, fmt.Errorf("解析 lsblk JSON 输出失败: %w", err)
 	}
 
+	byIDMap := probeDiskByIDMap(adapter)
+
 	disks := make([]DiskInfo, 0, len(parsed.BlockDevices))
 	for _, dev := range parsed.BlockDevices {
 		mps := collectMountpoints(dev)
+		partUUIDs := collectPartUUIDs(dev)
+		byIDs := collectByIDPaths(dev, byIDMap)
 		disks = append(disks, DiskInfo{
 			Name:        dev.Name,
 			Path:        dev.Path,
@@ -241,11 +247,77 @@ func (p *SysfsProber) ProbeDisks(ctx context.Context, adapter osadapter.OSAdapte
 			Serial:      strings.TrimSpace(dev.Serial),
 			Tran:        strings.TrimSpace(dev.Tran),
 			PCIAddr:     extractBlockPCIAddr(adapter, dev.Name),
+			WWN:         strings.TrimSpace(dev.WWN),
+			ByIDPaths:   byIDs,
+			PartUUIDs:   partUUIDs,
 			Mountpoints: mps,
 			IsOSDisk:    hasOSMountpoint(mps),
 		})
 	}
 	return disks, nil
+}
+
+func collectPartUUIDs(dev lsblkDevice) []string {
+	seen := make(map[string]struct{})
+	var out []string
+	var walk func(d lsblkDevice)
+	walk = func(d lsblkDevice) {
+		if u := strings.TrimSpace(d.PartUUID); u != "" {
+			if _, ok := seen[u]; !ok {
+				seen[u] = struct{}{}
+				out = append(out, u)
+			}
+		}
+		for _, child := range d.Children {
+			walk(child)
+		}
+	}
+	walk(dev)
+	return out
+}
+
+func probeDiskByIDMap(adapter osadapter.OSAdapter) map[string][]string {
+	res := make(map[string][]string)
+	entries, err := adapter.ReadDir("/dev/disk/by-id")
+	if err != nil {
+		return res
+	}
+	sort.Strings(entries)
+	for _, name := range entries {
+		linkPath := stdpath.Join("/dev/disk/by-id", name)
+		target, lErr := adapter.ReadLink(linkPath)
+		if lErr != nil || target == "" {
+			continue
+		}
+		devName := linkBase(target)
+		if devName == "" {
+			continue
+		}
+		res[devName] = append(res[devName], linkPath)
+	}
+	return res
+}
+
+func collectByIDPaths(dev lsblkDevice, byIDMap map[string][]string) []string {
+	if len(byIDMap) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{})
+	var out []string
+	var walk func(d lsblkDevice)
+	walk = func(d lsblkDevice) {
+		for _, p := range byIDMap[d.Name] {
+			if _, ok := seen[p]; !ok {
+				seen[p] = struct{}{}
+				out = append(out, p)
+			}
+		}
+		for _, child := range d.Children {
+			walk(child)
+		}
+	}
+	walk(dev)
+	return out
 }
 
 var pciBDFPattern = regexp.MustCompile(`[0-9a-fA-F]{4}:[0-9a-fA-F]{2}:[0-9a-fA-F]{2}\.[0-7]`)

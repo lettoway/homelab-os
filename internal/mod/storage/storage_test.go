@@ -67,6 +67,39 @@ func TestOSDiskAndPartitionProtectionAndMountGuards(t *testing.T) {
 		t.Fatalf("合法数据盘应放行: got=%v err=%v", got, err)
 	}
 
+	// 5b. 防盘符漂移双重比对（WWN / by-id / PARTUUID，含无 WWN 虚拟盘场景）
+	driftInv := &hardware.Inventory{
+		Disks: []hardware.DiskInfo{
+			{
+				Name:        "sda",
+				Path:        "/dev/sda",
+				IsOSDisk:    true,
+				WWN:         "0x5002538e40000001",
+				ByIDPaths:   []string{"/dev/disk/by-id/scsi-0QEMU_OS_DISK", "/dev/disk/by-id/scsi-0QEMU_OS_DISK-part1"},
+				PartUUIDs:   []string{"11111111-2222-3333-4444-555555555555"},
+				Mountpoints: []string{"/"},
+			},
+			// 模拟盘符漂移但 WWN 与系统盘一致
+			{Name: "sde", Path: "/dev/sde", IsOSDisk: false, WWN: "0x5002538e40000001"},
+			// 模拟 QEMU/PVE 虚拟盘无 WWN，但 PARTUUID 与系统盘一致
+			{Name: "sdf", Path: "/dev/sdf", IsOSDisk: false, WWN: "", PartUUIDs: []string{"11111111-2222-3333-4444-555555555555"}},
+			// 独立合法虚拟数据盘（无 WWN，独立 by-id）
+			{Name: "sdg", Path: "/dev/sdg", IsOSDisk: false, WWN: "", ByIDPaths: []string{"/dev/disk/by-id/scsi-0QEMU_DATA_DISK"}},
+		},
+	}
+	if _, err := ValidateDiskSelection([]string{"/dev/disk/by-id/scsi-0QEMU_OS_DISK-part1"}, driftInv); !errors.Is(err, ErrOSDiskProtected) {
+		t.Fatalf("通过系统盘 by-id 分区应被拦截，实际: %v", err)
+	}
+	if _, err := ValidateDiskSelection([]string{"/dev/sde"}, driftInv); !errors.Is(err, ErrOSDiskProtected) {
+		t.Fatalf("WWN 重合的漂移盘应被拦截，实际: %v", err)
+	}
+	if _, err := ValidateDiskSelection([]string{"/dev/sdf"}, driftInv); !errors.Is(err, ErrOSDiskProtected) {
+		t.Fatalf("无 WWN 但 PARTUUID 重合的虚拟盘应被拦截，实际: %v", err)
+	}
+	if got, err := ValidateDiskSelection([]string{"/dev/disk/by-id/scsi-0QEMU_DATA_DISK"}, driftInv); err != nil || len(got) != 1 {
+		t.Fatalf("独立无 WWN 合法数据盘 by-id 应放行: got=%v err=%v", got, err)
+	}
+
 	// 6. 未传 confirm=true 必须返回 ErrConfirmationRequired
 	if _, err := zfs.Create(context.Background(), PoolRequest{Name: "tank", Type: "zfs", Disks: []string{"/dev/sdb"}, Confirm: false}, inv); !errors.Is(err, ErrConfirmationRequired) {
 		t.Fatalf("缺少 confirm=true 应返回 ErrConfirmationRequired，实际: %v", err)

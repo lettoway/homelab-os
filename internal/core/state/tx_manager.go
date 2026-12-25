@@ -81,13 +81,14 @@ type TxManagerConfig struct {
 
 // StatusSnapshot 返回当前事务管理器的运行状态摘要，供 /healthz 与 /api/v1/state 使用。
 type StatusSnapshot struct {
-	TxState        TxState   `json:"tx_state"`
-	LastOutcome    TxState   `json:"last_outcome,omitempty"`
-	ActiveTx       *ActiveTx `json:"active_tx,omitempty"`
-	Revision       int       `json:"revision"`
-	DryRun         bool      `json:"dry_run"`
-	SafeMode       bool      `json:"safe_mode"`
-	SafeModeReason string    `json:"safe_mode_reason,omitempty"`
+	TxState        TxState        `json:"tx_state"`
+	LastOutcome    TxState        `json:"last_outcome,omitempty"`
+	LastTxEvent    *TxEventRecord `json:"last_tx_event,omitempty"`
+	ActiveTx       *ActiveTx      `json:"active_tx,omitempty"`
+	Revision       int            `json:"revision"`
+	DryRun         bool           `json:"dry_run"`
+	SafeMode       bool           `json:"safe_mode"`
+	SafeModeReason string         `json:"safe_mode_reason,omitempty"`
 }
 
 // TxManager 实现带全局互斥锁的持久化 Commit-Confirm 事务状态机。
@@ -189,6 +190,15 @@ func (m *TxManager) recoverOnStartup() {
 	m.lastOutcome = TxStateRolledBack
 	m.currentState = TxStateIdle
 	m.activeTx = nil
+	_ = m.store.WriteLastTxEvent(&TxEventRecord{
+		TxID:             tx.TxID,
+		Action:           "STARTUP_ROLLBACK",
+		Reason:           "启动时检测到未确认或异常重启残留事务，已自动幂等回滚",
+		PreviousRevision: tx.CandidateRevision,
+		ResultRevision:   restored.Revision,
+		TriggeredBy:      "homelabd",
+		Timestamp:        time.Now().UTC(),
+	})
 	m.logger.Warn("脏事务自动回滚完成，已恢复至变更前版本并清理 active_tx.json",
 		slog.String("tx_id", tx.TxID),
 		slog.Int("restored_revision", restored.Revision),
@@ -233,9 +243,14 @@ func (m *TxManager) Status() StatusSnapshot {
 	if cfg, _, err := m.store.LoadState(); err == nil && cfg != nil {
 		rev = cfg.Revision
 	}
+	var lastEv *TxEventRecord
+	if ev, err := m.store.ReadLastTxEvent(); err == nil {
+		lastEv = ev
+	}
 	return StatusSnapshot{
 		TxState:        m.currentState,
 		LastOutcome:    m.lastOutcome,
+		LastTxEvent:    lastEv,
 		ActiveTx:       m.activeTx.Clone(),
 		Revision:       rev,
 		DryRun:         m.adapter.IsDryRun(),
@@ -417,9 +432,19 @@ func (m *TxManager) Confirm(txID string) error {
 		return fmt.Errorf("提交确认时清理 active_tx.json 失败: %w", err)
 	}
 
+	committedTx := m.activeTx.Clone()
 	m.activeTx = nil
 	m.lastOutcome = TxStateCommitted
 	m.currentState = TxStateIdle
+	_ = m.store.WriteLastTxEvent(&TxEventRecord{
+		TxID:             committedTx.TxID,
+		Action:           "COMMITTED",
+		Reason:           "客户端确认提交",
+		PreviousRevision: committedTx.PreviousRevision,
+		ResultRevision:   committedTx.CandidateRevision,
+		TriggeredBy:      "homelabd",
+		Timestamp:        time.Now().UTC(),
+	})
 
 	m.logger.Info("事务已确认提交", slog.String("tx_id", txID))
 	return nil
@@ -496,6 +521,15 @@ func (m *TxManager) rollbackLocked(ctx context.Context, reason string) error {
 	m.cancelTimer = nil
 	m.lastOutcome = TxStateRolledBack
 	m.currentState = TxStateIdle
+	_ = m.store.WriteLastTxEvent(&TxEventRecord{
+		TxID:             tx.TxID,
+		Action:           "ROLLED_BACK",
+		Reason:           reason,
+		PreviousRevision: tx.CandidateRevision,
+		ResultRevision:   restored.Revision,
+		TriggeredBy:      "homelabd",
+		Timestamp:        time.Now().UTC(),
+	})
 
 	m.logger.Info("事务已回滚",
 		slog.String("tx_id", tx.TxID),

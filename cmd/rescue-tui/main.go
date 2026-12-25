@@ -91,6 +91,10 @@ func (r *RescueRunner) ActionStatus(ctx context.Context) error {
 	} else {
 		fmt.Fprintln(r.out, "active_tx.json: 无活跃事务")
 	}
+	if ev, evErr := r.store.ReadLastTxEvent(); evErr == nil && ev != nil {
+		fmt.Fprintf(r.out, "最近事务记录: action=%s tx_id=%s rev=%d triggered_by=%s (%s)\n",
+			ev.Action, ev.TxID, ev.ResultRevision, ev.TriggeredBy, ev.Reason)
+	}
 	return nil
 }
 
@@ -118,6 +122,15 @@ func (r *RescueRunner) ActionRollbackSnapshot(ctx context.Context) error {
 	if err := r.store.RemoveActiveTx(); err != nil {
 		return fmt.Errorf("清理 active_tx.json 失败: %w", err)
 	}
+	_ = r.store.WriteLastTxEvent(&state.TxEventRecord{
+		TxID:             meta.TxID,
+		Action:           "OFFLINE_ROLLBACK",
+		Reason:           "通过 rescue-tui 离线恢复最近完整快照",
+		PreviousRevision: meta.PreviousRevision,
+		ResultRevision:   restored.Revision,
+		TriggeredBy:      "rescue-tui",
+		Timestamp:        time.Now().UTC(),
+	})
 
 	fmt.Fprintf(r.out, "离线快照回滚成功: tx_id=%s restored_revision=%d\n", meta.TxID, restored.Revision)
 	return nil

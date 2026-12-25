@@ -14,8 +14,8 @@ var (
 	ErrInvalidProjectName = errors.New("非法 Compose 项目名（仅允许 ^[a-z0-9][a-z0-9_-]{0,62}$）")
 	// ErrInvalidTail 表示日志 tail 参数超出允许范围 [1, 2000]。
 	ErrInvalidTail = errors.New("tail 参数超出允许范围（1..2000）")
-	// ErrInvalidFirmwarePath 表示固件路径包含路径穿越或非 .img/.img.gz 后缀。
-	ErrInvalidFirmwarePath = errors.New("非法固件路径或文件后缀（仅支持 .img 与 .img.gz 且禁止路径穿越）")
+	// ErrInvalidFirmwarePath 表示固件路径包含路径穿越或非 .img/.img.gz/.qcow2/.vmdk 后缀。
+	ErrInvalidFirmwarePath = errors.New("非法固件路径或文件后缀（仅支持 .img、.img.gz、.qcow2 与 .vmdk 且禁止路径穿越）")
 	// ErrFirmwareSizeExceeded 表示固件解压后体积超过安全上限。
 	ErrFirmwareSizeExceeded = errors.New("固件解压体积超过安全上限")
 )
@@ -26,8 +26,10 @@ type OpenWrtVMSpec struct {
 	Mode       state.Mode `json:"mode"`
 	VCPUs      int        `json:"vcpus"`
 	MemoryMiB  int        `json:"memory_mib"`
-	BootMode   string     `json:"boot_mode"` // "bios" | "uefi"
+	BootMode   string     `json:"boot_mode"`             // "bios" | "uefi"
 	DiskPath   string     `json:"disk_path,omitempty"`
+	DiskFormat string     `json:"disk_format,omitempty"` // "raw" | "qcow2" | "vmdk"
+	NVRAMPath  string     `json:"nvram_path,omitempty"`  // UEFI 引导时的 OVMF NVRAM 文件路径
 	LANBridge  string     `json:"lan_bridge,omitempty"`
 	WANBridge  string     `json:"wan_bridge,omitempty"`
 	WANPCIAddr string     `json:"wan_pci_addr,omitempty"`
@@ -37,6 +39,7 @@ type OpenWrtVMSpec struct {
 type FirmwareImportResult struct {
 	ImagePath    string `json:"image_path"`
 	ChecksumPath string `json:"checksum_path"`
+	Format       string `json:"format"` // "raw" | "qcow2" | "vmdk"
 	SHA256       string `json:"sha256"`
 	SizeBytes    int64  `json:"size_bytes"`
 }

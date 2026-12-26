@@ -6,10 +6,16 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
+	"strconv"
 	"strings"
+	"time"
+
+	"github.com/lettoway/homelab-os/internal/core/osadapter"
 )
 
 const MaxSelfHealRounds = 3
@@ -106,12 +112,14 @@ func BuildPipelineScript(
 
 	var sb strings.Builder
 	sb.WriteString("set -eo pipefail\n")
+	sb.WriteString("echo \"__HOMELAB_STAGE__:prepare:$(date -u +%s)\"\n")
 	sb.WriteString("WORK_ROOT=\"${BUILD_WORKSPACE:-$HOME/openwrt}\"\n")
 	sb.WriteString("SRC_DIR=\"$WORK_ROOT/src\"\n")
 	sb.WriteString("mkdir -p \"$WORK_ROOT/dl\" \"$WORK_ROOT/artifacts\"\n")
 	fmt.Fprintf(&sb, "if [ -d \"$SRC_DIR/.git\" ]; then cd \"$SRC_DIR\"; git fetch --tags origin; git checkout -f '%s' || git checkout -B '%s' 'origin/%s'; else rm -rf \"$SRC_DIR\"; git clone --depth=1 --branch '%s' '%s' \"$SRC_DIR\"; cd \"$SRC_DIR\"; fi\n",
 		escapeSingleQuoted(branch), escapeSingleQuoted(branch), escapeSingleQuoted(branch), escapeSingleQuoted(branch), escapeSingleQuoted(repoURL))
 	sb.WriteString("ln -sfn \"$WORK_ROOT/dl\" \"$SRC_DIR/dl\"\n")
+	sb.WriteString("echo \"__HOMELAB_STAGE__:feeds:$(date -u +%s)\"\n")
 
 	if dedupeFeeds {
 		sb.WriteString("./scripts/feeds update -a\n")
@@ -150,9 +158,11 @@ func BuildPipelineScript(
 	if cleanDLBefore {
 		sb.WriteString("find dl -maxdepth 1 -type f -size -1024c -delete 2>/dev/null || true\n")
 	}
+	sb.WriteString("echo \"__HOMELAB_STAGE__:compile:$(date -u +%s)\"\n")
 	sb.WriteString("make download -j\"$(nproc)\"\n")
 	sb.WriteString("find dl -maxdepth 1 -type f -size -1024c -delete 2>/dev/null || true\n")
 	fmt.Fprintf(&sb, "make -j%d V=s\n", parallelJobs)
+	sb.WriteString("echo \"__HOMELAB_STAGE__:package:$(date -u +%s)\"\n")
 	return toLF(sb.String())
 }
 
@@ -264,4 +274,175 @@ func computeErrorFingerprint(logTail string) string {
 	}
 	sum := sha256.Sum256([]byte(canonical))
 	return hex.EncodeToString(sum[:])
+}
+
+// ParseSHA256Sidecar 解析单文件 .sha256 sidecar 内容：
+// 同时兼容纯 64 位十六进制哈希与 GNU sha256sum 标准格式（`<64-hex>  <filename>`）；
+// 空内容或首字段非 64 位合法十六进制字符串时返回错误。
+func ParseSHA256Sidecar(raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", errors.New("sidecar 校验文件为空")
+	}
+	fields := strings.Fields(trimmed)
+	if len(fields) == 0 {
+		return "", errors.New("sidecar 校验文件为空")
+	}
+	first := strings.ToLower(fields[0])
+	if len(first) != 64 {
+		return "", fmt.Errorf("sidecar 哈希长度非法（期望 64 位 hex，实际 %d 位）", len(first))
+	}
+	if _, err := hex.DecodeString(first); err != nil {
+		return "", fmt.Errorf("sidecar 包含非十六进制字符: %w", err)
+	}
+	return first, nil
+}
+
+// ArchiveBuildArtifacts 在编译完成后从 src/bin/targets/<target_arch>/ 收集 .img.gz 与 .manifest 产物，
+// 按 `.part` 写入 -> 计算 SHA-256 -> 原子 rename 契约归档至 artifacts/<job_id>/，
+// 自动生成汇总 SHA256SUMS 与单文件 <artifact>.sha256（GNU sha256sum 标准格式），并回填 ArtifactRecord 列表。
+func ArchiveBuildArtifacts(rootDir, jobID, targetArch string) ([]ArtifactRecord, error) {
+	if err := ValidateSafeToken("job_id", jobID); err != nil {
+		return nil, err
+	}
+	archParts := make([]string, 0, 2)
+	for _, seg := range strings.Split(strings.TrimSpace(targetArch), "/") {
+		seg = strings.TrimSpace(seg)
+		if seg == "" || seg == "." || seg == ".." {
+			continue
+		}
+		archParts = append(archParts, seg)
+	}
+	if len(archParts) == 0 {
+		archParts = []string{"x86", "64"}
+	}
+
+	targetDir := filepath.Join(append([]string{rootDir, "src", "bin", "targets"}, archParts...)...)
+	entries, err := os.ReadDir(targetDir)
+	if err != nil {
+		return nil, fmt.Errorf("读取编译输出目录 %s 失败: %w", targetDir, err)
+	}
+
+	var matched []string
+	for _, e := range entries {
+		if e.IsDir() || e.Type()&os.ModeSymlink != 0 {
+			continue
+		}
+		name := e.Name()
+		lower := strings.ToLower(name)
+		if strings.HasSuffix(lower, ".img.gz") || strings.HasSuffix(lower, ".manifest") {
+			matched = append(matched, name)
+		}
+	}
+	sort.Strings(matched)
+	if len(matched) == 0 {
+		return nil, fmt.Errorf("编译输出目录 %s 中未发现 .img.gz 或 .manifest 产物", targetDir)
+	}
+
+	dstDir := filepath.Join(rootDir, "artifacts", jobID)
+	if err := os.MkdirAll(dstDir, 0o755); err != nil {
+		return nil, fmt.Errorf("创建归档目录 %s 失败: %w", dstDir, err)
+	}
+
+	records := make([]ArtifactRecord, 0, len(matched))
+	sumLines := make([]string, 0, len(matched))
+
+	for _, name := range matched {
+		srcPath := filepath.Join(targetDir, name)
+		dstPath := filepath.Join(dstDir, name)
+		partPath := dstPath + ".part"
+
+		size, sumHex, copyErr := archiveSingleFileAtomic(srcPath, partPath, dstPath)
+		if copyErr != nil {
+			return nil, fmt.Errorf("归档产物 %s 失败: %w", name, copyErr)
+		}
+
+		// 再次核对已落盘产物的 SHA-256
+		actualSize, actualHex, verifyErr := sha256OfFile(dstPath)
+		if verifyErr != nil {
+			return nil, fmt.Errorf("校验归档产物 %s 失败: %w", name, verifyErr)
+		}
+		verifyStatus := "MATCH"
+		if actualHex != sumHex || actualSize != size {
+			verifyStatus = "MISMATCH"
+		}
+
+		// GNU sha256sum 标准格式：`<64-hex>  <filename>\n`
+		line := fmt.Sprintf("%s  %s", actualHex, name)
+		if err := osadapter.WriteFileAtomic(dstPath+".sha256", []byte(line+"\n"), 0o644); err != nil {
+			return nil, fmt.Errorf("写入 sidecar %s.sha256 失败: %w", name, err)
+		}
+		sumLines = append(sumLines, line)
+
+		importable := verifyStatus == "MATCH" && strings.HasSuffix(strings.ToLower(name), ".img.gz")
+		records = append(records, ArtifactRecord{
+			Name:           name,
+			SizeBytes:      actualSize,
+			ExpectedSHA256: sumHex,
+			ActualSHA256:   actualHex,
+			VerifyStatus:   verifyStatus,
+			Importable:     importable,
+		})
+	}
+
+	if err := osadapter.WriteFileAtomic(filepath.Join(dstDir, "SHA256SUMS"), []byte(strings.Join(sumLines, "\n")+"\n"), 0o644); err != nil {
+		return nil, fmt.Errorf("写入汇总 SHA256SUMS 失败: %w", err)
+	}
+	return records, nil
+}
+
+func archiveSingleFileAtomic(srcPath, partPath, dstPath string) (int64, string, error) {
+	in, err := os.Open(srcPath)
+	if err != nil {
+		return 0, "", err
+	}
+	defer in.Close()
+
+	out, err := os.OpenFile(partPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+	if err != nil {
+		return 0, "", err
+	}
+
+	h := sha256.New()
+	n, err := io.Copy(io.MultiWriter(out, h), in)
+	if err != nil {
+		_ = out.Close()
+		_ = os.Remove(partPath)
+		return 0, "", err
+	}
+	if err := out.Sync(); err != nil {
+		_ = out.Close()
+		_ = os.Remove(partPath)
+		return 0, "", err
+	}
+	if err := out.Close(); err != nil {
+		_ = os.Remove(partPath)
+		return 0, "", err
+	}
+	if err := os.Rename(partPath, dstPath); err != nil {
+		_ = os.Remove(partPath)
+		return 0, "", err
+	}
+	return n, hex.EncodeToString(h.Sum(nil)), nil
+}
+
+// ParseStageMarkers 从容器 stdout 中解析 `__HOMELAB_STAGE__:<name>:<unix_sec>` 阶段时间戳。
+func ParseStageMarkers(stdout string) map[string]time.Time {
+	res := make(map[string]time.Time)
+	for _, line := range strings.Split(toLF(stdout), "\n") {
+		line = strings.TrimSpace(line)
+		if !strings.HasPrefix(line, "__HOMELAB_STAGE__:") {
+			continue
+		}
+		parts := strings.Split(line, ":")
+		if len(parts) != 3 {
+			continue
+		}
+		sec, err := strconv.ParseInt(strings.TrimSpace(parts[2]), 10, 64)
+		if err != nil || sec <= 0 {
+			continue
+		}
+		res[strings.TrimSpace(parts[1])] = time.Unix(sec, 0).UTC()
+	}
+	return res
 }

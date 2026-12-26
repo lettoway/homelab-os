@@ -27,6 +27,7 @@
 ```
 
 - 在纯 Live ISO 环境下若尚未挂载独立持久化分区，上述路径平滑退化至内存态/临时可写层，不影响 `homelabd` 开机就绪；容器挂载优先绑定方案 A 目录，也兼容命名卷回退。
+- **宿主机 Docker 环境准备提示**：基于 `live-build`（`--apt-recommends false`）的精简环境安装 `docker.io` 时，不会自动拉取命令行客户端，**必须显式补装 `docker-cli`**（`apt-get install -y docker.io docker-cli`），否则 `homelabd` 预检会因找不到 `docker` 命令而降级。
 
 ---
 
@@ -44,10 +45,10 @@
 
 ### 2.2 `SHA256SUMS` 与 Sidecar 校验契约
 
-1. 构建完成后，产物先以 `:ro` 只读卷方式导出至 `.part` 临时文件，计算 SHA-256 并原子 `rename` 至 `artifacts/<job_id>/<artifact_name>`；
+1. 构建完成后，控制面自动从 `src/bin/targets/<target_arch>/` 收集 `.img.gz` 与 `.manifest` 产物，逐个执行 `.part` 写入 → 计算 `SHA-256` → 原子 `rename` 归档至 `artifacts/<job_id>/<artifact_name>`，并回填 `artifacts[]` 的校验与可导入字段；
 2. 每个 `<job_id>` 产物目录**同时生成**两类校验文件：
    - 汇总文件 `SHA256SUMS`（标准 GNU `sha256sum` 格式：`<64位小写hex>  <filename>`）；
-   - 单文件 Sidecar `<artifact_name>.sha256`（纯 64 位小写 hex 字符串）。
+   - 单文件 Sidecar `<artifact_name>.sha256`（标准 GNU `sha256sum` 格式：`<64位小写hex>  <filename>`；解析器同时向后兼容纯 64 位小写 hex 字符串，空文件或非 64 位合法 hex 显式返回 `400`）。
 3. `POST /api/v1/compute/openwrt/import` 接收 `{ source: "builder", builder_job_id, artifact_name, expected_sha256, bios_mode, expected_format: "img.gz" }` 时，执行 4 道安全护栏：
    - `artifact_name` 仅允许纯文件名，且经 `filepath.EvalSymlinks` 校验不得越界至 `artifacts/<job_id>` 之外（越界返回 `403`）；
    - 后端重算文件真实 `SHA-256`，与请求 `expected_sha256` 及 Sidecar/`.sha256` / `SHA256SUMS` 三方核对（不符返回 `400`）；
@@ -71,3 +72,48 @@
 
 - `99-homelab-init` 中的可选初始 `root` 密码与 `live/probe` / `live/backup` 的临时 SSH `secret` 仅在内存中使用（`[]byte` 并在 `defer` 中清零），绝不写入 `profiles/` 历史记录、`logs/` 环形缓冲或 JSONL 文件、`.config` 预览与 Markdown 核查报告；
 - `/var/lib/homelab-os/openwrt-builder/logs/` 采用 7 天 JSONL 轮转（权限 `0600`），写入前强制执行正则与关键字脱敏。
+
+---
+
+## 5. 现网 OpenWrt 纯只读交互验证模板（阶段 4.2 凭据零落盘规范）
+
+对现网 OpenWrt 执行 `POST /live/probe` 与 `POST /live/backup` 时，严禁将密码或私钥写入命令历史、日志或对话上下文；必须使用临时子 Shell + `read -rs` + `trap 'unset OW_PASS' EXIT`，且**环境变量必须前置在 `python3 -c` 之前**，请求体字段严格使用 `username` 与 `auth_mode`：
+
+```bash
+(
+  set -euo pipefail
+  source /run/homelab-token.env
+  FP="<实测协商的 SHA256:... 主机密钥指纹>"
+  read -rs -p "请输入现网 OpenWrt root SSH 密码（不回显）: " OW_PASS
+  echo ""
+  trap 'unset OW_PASS' EXIT
+
+  echo "=== 1. POST /api/v1/openwrt/builder/live/probe ==="
+  OW_PASS="$OW_PASS" FP="$FP" python3 -c '
+import json, os
+print(json.dumps({
+  "host": "192.168.5.3", "port": 22, "username": "root",
+  "auth_mode": "password", "secret": os.environ["OW_PASS"],
+  "expected_host_key_fp": os.environ["FP"]
+}))
+' | curl -sS -w '\nHTTP=%{http_code}\n' \
+      -X POST "http://127.0.0.1:8080/api/v1/openwrt/builder/live/probe" \
+      -H "Authorization: Bearer ${HOMELAB_TOKEN}" \
+      -H "Content-Type: application/json" \
+      --data-binary @-
+
+  echo "=== 2. POST /api/v1/openwrt/builder/live/backup ==="
+  OW_PASS="$OW_PASS" FP="$FP" python3 -c '
+import json, os
+print(json.dumps({
+  "host": "192.168.5.3", "port": 22, "username": "root",
+  "auth_mode": "password", "secret": os.environ["OW_PASS"],
+  "expected_host_key_fp": os.environ["FP"]
+}))
+' | curl -sS -w '\nHTTP=%{http_code}\n' \
+      -X POST "http://127.0.0.1:8080/api/v1/openwrt/builder/live/backup" \
+      -H "Authorization: Bearer ${HOMELAB_TOKEN}" \
+      -H "Content-Type: application/json" \
+      --data-binary @-
+)
+```

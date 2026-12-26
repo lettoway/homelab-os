@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -11,6 +12,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/lettoway/homelab-os/internal/core/osadapter"
 )
 
 func TestDockerHostPrecheckAndCgroupArgs(t *testing.T) {
@@ -256,4 +259,147 @@ func TestLiveRouterProbeBackupAndHostKeyGuard(t *testing.T) {
 		t.Fatalf("应生成备份 sidecar .sha256: %v", err)
 	}
 	_ = time.Now()
+}
+
+func TestArchiveBuildArtifactsSidecarParsingAndStageTimings(t *testing.T) {
+	// 1. ParseSHA256Sidecar：同时兼容纯 64 位 hex 与 GNU sha256sum 标准格式，拒绝空/非法内容
+	validHex := strings.Repeat("a", 64)
+	gotBare, err := ParseSHA256Sidecar(validHex + "\n")
+	if err != nil || gotBare != validHex {
+		t.Fatalf("纯 64 位 hex 解析失败: got=%q err=%v", gotBare, err)
+	}
+	gotGNU, err := ParseSHA256Sidecar(strings.ToUpper(validHex) + "  openwrt-x86-64-generic-squashfs-combined.img.gz\n")
+	if err != nil || gotGNU != validHex {
+		t.Fatalf("GNU sha256sum 格式解析失败: got=%q err=%v", gotGNU, err)
+	}
+	for _, bad := range []string{"", "   \n", "not-a-hex", strings.Repeat("z", 64) + "  file.img.gz"} {
+		if _, err := ParseSHA256Sidecar(bad); err == nil {
+			t.Fatalf("非法 sidecar 内容 %q 应返回错误", bad)
+		}
+	}
+
+	// 2. 模拟 real 模式编译完成：src/bin/targets/x86/64/ 自动归档、生成 SHA256SUMS 与 *.sha256、记录 5 阶段真实耗时并持久化 history.json（剥离密码）
+	root := t.TempDir()
+	svc := NewService(root, osadapter.ModeReal)
+	svc.Host().SetLookPath(func(string) (string, error) { return "/usr/bin/docker", nil })
+	svc.Host().SetHostStatsFunc(func(string) (float64, float64, int, error) { return 80.0, 16.0, 8, nil })
+
+	imgBytes := []byte("MOCK-SEABIOS-IMAGE-GZ-PAYLOAD")
+	imgSum := sha256.Sum256(imgBytes)
+	imgHex := hex.EncodeToString(imgSum[:])
+	manBytes := []byte("base-files - 1\ntailscale - 1.76\n")
+	manSum := sha256.Sum256(manBytes)
+	manHex := hex.EncodeToString(manSum[:])
+
+	svc.Host().SetRunner(func(ctx context.Context, name string, args ...string) (string, string, error) {
+		if len(args) >= 1 && args[0] == "info" {
+			return "26.1.5\n", "", nil
+		}
+		if len(args) >= 2 && args[0] == "image" && args[1] == "inspect" {
+			return "sha256:builder\n", "", nil
+		}
+		// 模拟容器编译产出写入 src/bin/targets/x86/64/
+		targetDir := filepath.Join(root, "src", "bin", "targets", "x86", "64")
+		if err := os.MkdirAll(targetDir, 0o755); err != nil {
+			return "", "", err
+		}
+		_ = os.WriteFile(filepath.Join(targetDir, "openwrt-x86-64-generic-squashfs-combined.img.gz"), imgBytes, 0o644)
+		_ = os.WriteFile(filepath.Join(targetDir, "openwrt-x86-64-generic.manifest"), manBytes, 0o644)
+		now := time.Now().UTC().Unix()
+		stdout := fmt.Sprintf("__HOMELAB_STAGE__:prepare:%d\n__HOMELAB_STAGE__:feeds:%d\n__HOMELAB_STAGE__:compile:%d\n__HOMELAB_STAGE__:package:%d\n",
+			now-12, now-9, now-3, now)
+		return stdout, "", nil
+	})
+
+	job, async, err := svc.StartBuild(context.Background(), BuildRequest{
+		RepoURL:    "https://github.com/coolsnowwolf/lede.git",
+		Branch:     "master",
+		TargetArch: "x86/64",
+		BootTarget: "seabios",
+		CPUCores:   2,
+		MemoryGiB:  4,
+		InitConfig: FirstBootInitConfig{
+			LanIP:               "192.168.199.1",
+			DisableLanDHCP:      true,
+			InitialRootPassword: "SecretStageTiming!999",
+		},
+	})
+	if err != nil || !async {
+		t.Fatalf("real 模式启动构建失败: async=%v err=%v", async, err)
+	}
+
+	// 等待异步编译完成
+	deadline := time.Now().Add(5 * time.Second)
+	var doneJob *BuildJobRecord
+	for time.Now().Before(deadline) {
+		st := svc.Status(context.Background())
+		if st.ActiveJob == nil && st.LatestJob != nil && st.LatestJob.ID == job.ID && st.LatestJob.Status == "SUCCEEDED" {
+			doneJob = st.LatestJob
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if doneJob == nil {
+		t.Fatalf("等待异步构建完成超时")
+	}
+
+	// 验证自动归档文件、SHA256SUMS、GNU 格式 .sha256 sidecar 与 Artifacts 回填
+	artDir := filepath.Join(root, "artifacts", job.ID)
+	sumsRaw, err := os.ReadFile(filepath.Join(artDir, "SHA256SUMS"))
+	if err != nil {
+		t.Fatalf("缺少自动生成的 SHA256SUMS: %v", err)
+	}
+	if !strings.Contains(string(sumsRaw), imgHex+"  openwrt-x86-64-generic-squashfs-combined.img.gz") ||
+		!strings.Contains(string(sumsRaw), manHex+"  openwrt-x86-64-generic.manifest") {
+		t.Fatalf("SHA256SUMS 内容不符合预期:\n%s", string(sumsRaw))
+	}
+	sidecarRaw, err := os.ReadFile(filepath.Join(artDir, "openwrt-x86-64-generic-squashfs-combined.img.gz.sha256"))
+	if err != nil || strings.TrimSpace(string(sidecarRaw)) != imgHex+"  openwrt-x86-64-generic-squashfs-combined.img.gz" {
+		t.Fatalf("sidecar 格式应为 GNU sha256sum 标准格式: err=%v raw=%q", err, string(sidecarRaw))
+	}
+	if len(doneJob.Artifacts) != 2 {
+		t.Fatalf("应回填 2 条 ArtifactRecord，实际 %d: %+v", len(doneJob.Artifacts), doneJob.Artifacts)
+	}
+	for _, a := range doneJob.Artifacts {
+		if a.VerifyStatus != "MATCH" || a.ExpectedSHA256 == "" || a.ActualSHA256 != a.ExpectedSHA256 {
+			t.Fatalf("产物校验字段未正确回填: %+v", a)
+		}
+		if strings.HasSuffix(a.Name, ".img.gz") && !a.Importable {
+			t.Fatalf(".img.gz 产物应标记 importable=true: %+v", a)
+		}
+		if strings.HasSuffix(a.Name, ".manifest") && a.Importable {
+			t.Fatalf(".manifest 产物应标记 importable=false: %+v", a)
+		}
+	}
+
+	// 验证 GNU 格式 sidecar 能直接通过 VerifyBuilderArtifactForImport
+	imp, err := svc.VerifyBuilderArtifactForImport(BuilderImportRequest{
+		Source:         "builder",
+		BuilderJobID:   job.ID,
+		ArtifactName:   "openwrt-x86-64-generic-squashfs-combined.img.gz",
+		ExpectedSHA256: imgHex,
+		BIOSMode:       "seabios",
+		ExpectedFormat: "img.gz",
+	})
+	if err != nil || imp.Status != "READY_FOR_DEPLOY" || !imp.VerifiedMatch {
+		t.Fatalf("GNU 格式 sidecar 导入校验应通过，实际 imp=%+v err=%v", imp, err)
+	}
+
+	// 验证 5 阶段 started_at / finished_at / duration_sec (>=1) 已持久化至 history.json 且不含明文密码
+	histRaw, err := os.ReadFile(filepath.Join(root, "profiles", "history.json"))
+	if err != nil {
+		t.Fatalf("读取 history.json 失败: %v", err)
+	}
+	if strings.Contains(string(histRaw), "SecretStageTiming!999") {
+		t.Fatalf("history.json 严禁包含明文密码")
+	}
+	var hist []BuildJobRecord
+	if err := json.Unmarshal(histRaw, &hist); err != nil || len(hist) == 0 {
+		t.Fatalf("反序列化 history.json 失败: err=%v", err)
+	}
+	for _, st := range hist[0].Stages {
+		if st.Status != "done" || st.StartedAt == "" || st.FinishedAt == "" || st.DurationSec < 1 {
+			t.Fatalf("阶段 %s 未记录完整起止时间与非 0 耗时: %+v", st.Name, st)
+		}
+	}
 }

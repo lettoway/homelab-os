@@ -262,4 +262,23 @@ func TestBuilderImportBridgeAndSwapGate(t *testing.T) {
 	if recRb.Code != http.StatusBadGateway || !strings.Contains(recRb.Body.String(), `"rolled_back":true`) {
 		t.Fatalf("探针失败应触发自动回滚并返回 502，实际 %d: %s", recRb.Code, recRb.Body.String())
 	}
+
+	// 6. sidecar 兼容校验：GNU sha256sum 格式返回 200；空文件或非法 hex 返回 400
+	if err := os.WriteFile(imgPath+".sha256", []byte(sumHex+"  openwrt-x86-64-generic-squashfs-combined-efi.img.gz\n"), 0o644); err != nil {
+		t.Fatalf("写入 GNU sidecar 失败: %v", err)
+	}
+	recGNU := httptest.NewRecorder()
+	h.ServeHTTP(recGNU, httptest.NewRequest(http.MethodPost, "/api/v1/compute/openwrt/import", strings.NewReader(`{"source":"builder","builder_job_id":"job-100","artifact_name":"openwrt-x86-64-generic-squashfs-combined-efi.img.gz","expected_sha256":"`+sumHex+`","bios_mode":"ovmf","expected_format":"img.gz"}`)))
+	if recGNU.Code != http.StatusOK || !strings.Contains(recGNU.Body.String(), `"status":"READY_FOR_DEPLOY"`) {
+		t.Fatalf("GNU 格式 sidecar 应返回 200 READY_FOR_DEPLOY，实际 %d: %s", recGNU.Code, recGNU.Body.String())
+	}
+
+	for _, badSidecar := range []string{"", "invalid-short-hash  file.img.gz\n"} {
+		_ = os.WriteFile(imgPath+".sha256", []byte(badSidecar), 0o644)
+		recBad := httptest.NewRecorder()
+		h.ServeHTTP(recBad, httptest.NewRequest(http.MethodPost, "/api/v1/compute/openwrt/import", strings.NewReader(`{"source":"builder","builder_job_id":"job-100","artifact_name":"openwrt-x86-64-generic-squashfs-combined-efi.img.gz","expected_sha256":"`+sumHex+`","bios_mode":"ovmf","expected_format":"img.gz"}`)))
+		if recBad.Code != http.StatusBadRequest {
+			t.Fatalf("非法 sidecar %q 应返回 400，实际 %d: %s", badSidecar, recBad.Code, recBad.Body.String())
+		}
+	}
 }

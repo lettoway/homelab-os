@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -35,6 +36,8 @@ type BuildStageInfo struct {
 	Name        string `json:"name"`   // prepare | feeds | compile | package | verify
 	Label       string `json:"label"`
 	Status      string `json:"status"` // pending | running | done | failed | skipped
+	StartedAt   string `json:"started_at,omitempty"`
+	FinishedAt  string `json:"finished_at,omitempty"`
 	DurationSec int64  `json:"duration_sec"`
 }
 
@@ -505,10 +508,15 @@ func (s *Service) StartBuild(ctx context.Context, req BuildRequest) (*BuildJobRe
 	}
 
 	if s.isDryRun() {
+		stageTime := now
 		for i := range job.Stages {
 			job.Stages[i].Status = "done"
+			job.Stages[i].StartedAt = stageTime.Format(time.RFC3339)
+			job.Stages[i].FinishedAt = stageTime.Format(time.RFC3339)
+			job.Stages[i].DurationSec = 1
 		}
 		job.FinishedAt = time.Now().UTC().Format(time.RFC3339)
+		job.DurationSec = ceilSeconds(time.Since(now))
 		dotCfg := BuildDotConfigSeed(arch, bootTarget, wl.Merged())
 		job.DiffReport = EvaluatePreBuild(live, dotCfg, "", initPreview, wl.Merged(), safeInit)
 		s.latestDiff = job.DiffReport
@@ -524,6 +532,7 @@ func (s *Service) StartBuild(ctx context.Context, req BuildRequest) (*BuildJobRe
 	// real 模式：异步启动编译
 	job.Status = "RUNNING"
 	job.Stages[0].Status = "running"
+	job.Stages[0].StartedAt = now.Format(time.RFC3339)
 	runCtx, cancel := context.WithTimeout(context.Background(), DefaultDockerBuildTime)
 	s.activeJob = job
 	s.activeCancel = cancel
@@ -535,21 +544,23 @@ func (s *Service) StartBuild(ctx context.Context, req BuildRequest) (*BuildJobRe
 	realScript, _, _ := BuildFirstBootInitScript(req.InitConfig, false)
 	fullScript := BuildPipelineScript(repoURL, branch, arch, bootTarget, cpuCores, req.DedupeFeeds, req.CleanDLBefore, false, wl, realScript)
 	realArgs := s.host.BuildDockerRunArgs("homelab-ow-"+jobID, s.host.BuilderImage, fullScript, cpuCores, memGiB)
-	go s.runRealBuildAsync(runCtx, jobID, "homelab-ow-"+jobID, realArgs)
+	go s.runRealBuildAsync(runCtx, jobID, "homelab-ow-"+jobID, arch, realArgs)
 
 	return cloneJob(job), true, nil
 }
 
-func (s *Service) runRealBuildAsync(ctx context.Context, jobID, containerName string, dockerArgs []string) {
+func (s *Service) runRealBuildAsync(ctx context.Context, jobID, containerName, targetArch string, dockerArgs []string) {
 	var jobLogs []LogEntry
 	recordLog := func(level, stage, msg string) {
 		e := s.logs.Append(level, stage, jobID, msg)
 		jobLogs = append(jobLogs, e)
 	}
-	startTime := time.Now()
+	startTime := time.Now().UTC()
 	recordLog("INFO", "prepare", "启动受控 Docker 编译容器："+containerName)
 
 	stdout, stderr, runErr := s.host.runner(ctx, "docker", dockerArgs...)
+	containerDoneTime := time.Now().UTC()
+
 	if strings.TrimSpace(stdout) != "" {
 		for _, line := range strings.Split(toLF(stdout), "\n") {
 			if strings.TrimSpace(line) != "" {
@@ -565,14 +576,33 @@ func (s *Service) runRealBuildAsync(ctx context.Context, jobID, containerName st
 		}
 	}
 
+	markers := ParseStageMarkers(stdout)
+
+	var archived []ArtifactRecord
+	var archiveStart, archiveDone, verifyStart, verifyDone time.Time
+	var archiveErr error
+	if ctx.Err() == nil && runErr == nil {
+		archiveStart = time.Now().UTC()
+		archived, archiveErr = ArchiveBuildArtifacts(s.rootDir, jobID, targetArch)
+		archiveDone = time.Now().UTC()
+		verifyStart = archiveDone
+		if archiveErr != nil {
+			recordLog("WARN", "package", "产物自动归档未发现输出文件（如为精简/模拟环境可忽略）："+SanitizeText(archiveErr.Error()))
+		} else {
+			recordLog("OK", "package", fmt.Sprintf("已自动归档 %d 份产物至 artifacts/%s/ 并生成 SHA256SUMS 与 sidecar", len(archived), jobID))
+		}
+		verifyDone = time.Now().UTC()
+	}
+
+	finishTime := time.Now().UTC()
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.activeJob == nil || s.activeJob.ID != jobID {
 		return
 	}
-	dur := int64(time.Since(startTime).Seconds())
-	s.activeJob.DurationSec = dur
-	s.activeJob.FinishedAt = time.Now().UTC().Format(time.RFC3339)
+	s.activeJob.DurationSec = ceilSeconds(finishTime.Sub(startTime))
+	s.activeJob.FinishedAt = finishTime.Format(time.RFC3339)
 
 	if ctx.Err() != nil {
 		s.activeJob.Status = "CANCELLED"
@@ -581,18 +611,15 @@ func (s *Service) runRealBuildAsync(ctx context.Context, jobID, containerName st
 	} else if runErr != nil {
 		s.activeJob.Status = "FAILED"
 		s.activeJob.ErrorMessage = SanitizeText(runErr.Error())
-		for i := range s.activeJob.Stages {
-			if s.activeJob.Stages[i].Status == "running" {
-				s.activeJob.Stages[i].Status = "failed"
-			}
-		}
+		applyStageTimings(s.activeJob.Stages, markers, startTime, containerDoneTime, archiveStart, archiveDone, verifyStart, verifyDone, true)
 		recordLog("ERROR", "compile", "编译失败："+s.activeJob.ErrorMessage)
 	} else {
 		s.activeJob.Status = "SUCCEEDED"
-		for i := range s.activeJob.Stages {
-			s.activeJob.Stages[i].Status = "done"
+		if len(archived) > 0 {
+			s.activeJob.Artifacts = archived
 		}
-		recordLog("OK", "verify", "编译容器退出 0，产物校验完成")
+		applyStageTimings(s.activeJob.Stages, markers, startTime, containerDoneTime, archiveStart, archiveDone, verifyStart, verifyDone, false)
+		recordLog("OK", "verify", "编译容器退出 0，产物归档与 SHA-256 校验完成")
 	}
 
 	s.updateHistoryEntryLocked(*s.activeJob)
@@ -847,10 +874,13 @@ func (s *Service) VerifyBuilderArtifactForImport(req BuilderImportRequest) (*Bui
 	if expected == "" || expected != actualSHA {
 		return nil, fmt.Errorf("%w（expected=%s, actual=%s）", ErrArtifactChecksumBad, expected, actualSHA)
 	}
-	// 若存在 sidecar .sha256，必须同步匹配
+	// 若存在 sidecar .sha256，必须同步匹配（兼容纯 64 位 hex 与 GNU sha256sum `<hash>  <filename>` 格式）
 	if sidecarRaw, sErr := os.ReadFile(resolved + ".sha256"); sErr == nil {
-		sidecarSHA := strings.ToLower(strings.TrimSpace(string(sidecarRaw)))
-		if sidecarSHA != "" && sidecarSHA != actualSHA {
+		sidecarSHA, parseErr := ParseSHA256Sidecar(string(sidecarRaw))
+		if parseErr != nil {
+			return nil, fmt.Errorf("%w（%v）", ErrArtifactChecksumBad, parseErr)
+		}
+		if sidecarSHA != actualSHA {
 			return nil, fmt.Errorf("%w（sidecar=%s, actual=%s）", ErrArtifactChecksumBad, sidecarSHA, actualSHA)
 		}
 	}
@@ -1157,4 +1187,120 @@ func maxFloat(a, b float64) float64 {
 		return a
 	}
 	return b
+}
+
+// ceilSeconds 将耗时向上取整到整秒，确保任何已执行阶段的 duration_sec >= 1。
+func ceilSeconds(d time.Duration) int64 {
+	if d <= 0 {
+		return 1
+	}
+	s := int64(math.Ceil(d.Seconds()))
+	if s < 1 {
+		return 1
+	}
+	return s
+}
+
+// applyStageTimings 根据容器 stdout 阶段标记与 Go 侧真实墙钟时间回填 5 阶段的 started_at / finished_at / duration_sec。
+func applyStageTimings(
+	stages []BuildStageInfo,
+	markers map[string]time.Time,
+	startTime, containerDoneTime, archiveStart, archiveDone, verifyStart, verifyDone time.Time,
+	failed bool,
+) {
+	if len(stages) < 5 {
+		return
+	}
+	tPrepStart := startTime
+	if t, ok := markers["prepare"]; ok && !t.IsZero() {
+		tPrepStart = t
+	}
+	tFeedsStart, hasFeeds := markers["feeds"]
+	tCompileStart, hasCompile := markers["compile"]
+	tPkgStart, hasPkg := markers["package"]
+
+	if failed {
+		// 按已到达的最远阶段标记 failed，前置阶段标记 done 并计算真实耗时
+		switch {
+		case hasCompile:
+			stages[0].Status = "done"
+			stages[0].StartedAt = tPrepStart.Format(time.RFC3339)
+			end0 := tFeedsStart
+			if !hasFeeds {
+				end0 = tCompileStart
+			}
+			stages[0].FinishedAt = end0.Format(time.RFC3339)
+			stages[0].DurationSec = ceilSeconds(end0.Sub(tPrepStart))
+
+			stages[1].Status = "done"
+			stages[1].StartedAt = end0.Format(time.RFC3339)
+			stages[1].FinishedAt = tCompileStart.Format(time.RFC3339)
+			stages[1].DurationSec = ceilSeconds(tCompileStart.Sub(end0))
+
+			stages[2].Status = "failed"
+			stages[2].StartedAt = tCompileStart.Format(time.RFC3339)
+			stages[2].FinishedAt = containerDoneTime.Format(time.RFC3339)
+			stages[2].DurationSec = ceilSeconds(containerDoneTime.Sub(tCompileStart))
+		case hasFeeds:
+			stages[0].Status = "done"
+			stages[0].StartedAt = tPrepStart.Format(time.RFC3339)
+			stages[0].FinishedAt = tFeedsStart.Format(time.RFC3339)
+			stages[0].DurationSec = ceilSeconds(tFeedsStart.Sub(tPrepStart))
+
+			stages[1].Status = "failed"
+			stages[1].StartedAt = tFeedsStart.Format(time.RFC3339)
+			stages[1].FinishedAt = containerDoneTime.Format(time.RFC3339)
+			stages[1].DurationSec = ceilSeconds(containerDoneTime.Sub(tFeedsStart))
+		default:
+			stages[0].Status = "failed"
+			stages[0].StartedAt = tPrepStart.Format(time.RFC3339)
+			stages[0].FinishedAt = containerDoneTime.Format(time.RFC3339)
+			stages[0].DurationSec = ceilSeconds(containerDoneTime.Sub(tPrepStart))
+		}
+		return
+	}
+
+	// 成功路径：依次计算 5 阶段起止时间与向上取整耗时（至少 1s）
+	tPrepEnd := tFeedsStart
+	if !hasFeeds {
+		tPrepEnd = containerDoneTime
+	}
+	tFeedsEnd := tCompileStart
+	if !hasCompile {
+		tFeedsEnd = containerDoneTime
+	}
+	tCompileEnd := tPkgStart
+	if !hasPkg {
+		tCompileEnd = containerDoneTime
+	}
+	if archiveStart.IsZero() {
+		archiveStart = containerDoneTime
+	}
+	if archiveDone.IsZero() {
+		archiveDone = archiveStart
+	}
+	if verifyStart.IsZero() {
+		verifyStart = archiveDone
+	}
+	if verifyDone.IsZero() {
+		verifyDone = verifyStart
+	}
+
+	bounds := [][2]time.Time{
+		{tPrepStart, tPrepEnd},
+		{tPrepEnd, tFeedsEnd},
+		{tFeedsEnd, tCompileEnd},
+		{archiveStart, archiveDone},
+		{verifyStart, verifyDone},
+	}
+	for i := 0; i < 5; i++ {
+		sT, eT := bounds[i][0], bounds[i][1]
+		if eT.Before(sT) {
+			eT = sT
+		}
+		stages[i].Status = "done"
+		stages[i].StartedAt = sT.Format(time.RFC3339)
+		stages[i].FinishedAt = eT.Format(time.RFC3339)
+		stages[i].DurationSec = ceilSeconds(eT.Sub(sT))
+	}
 }
